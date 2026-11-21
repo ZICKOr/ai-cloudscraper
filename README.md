@@ -7,8 +7,10 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/ai-cloudscraper.svg?style=flat-square)](https://pypi.org/project/ai-cloudscraper/)
 [![Downloads](https://static.pepy.tech/badge/ai-cloudscraper/month)](https://pepy.tech/project/ai-cloudscraper)
+[![PyPI Downloads](https://static.pepy.tech/personalized-badge/ai-cloudscraper?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/ai-cloudscraper)
 [![Python Versions](https://img.shields.io/pypi/pyversions/ai-cloudscraper.svg?style=flat-square)](https://pypi.org/project/ai-cloudscraper/)
 [![License](https://img.shields.io/pypi/l/ai-cloudscraper.svg?style=flat-square)](https://github.com/zinzied/cloudscraper/blob/master/LICENSE)
+
 
 > [!TIP]
 > **⭐ Star this repo if it helped you!** It helps us keep the bypasses updated and free.
