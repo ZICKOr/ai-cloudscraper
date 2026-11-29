@@ -2,13 +2,15 @@
 
 import logging
 import requests
-import ai_urllib4
+try:
+    import ai_urllib4
+except ImportError:
+    ai_urllib4 = None
 import sys
 import ssl
 import time
 import weakref
 
-from requests.adapters import HTTPAdapter
 from requests.adapters import HTTPAdapter
 from requests.sessions import Session as RequestsSession  # Always import standard requests Session
 
@@ -27,7 +29,10 @@ ChameleonSession = None
 # Always use standard requests Session
 Session = RequestsSession
 
-from requests_toolbelt.utils import dump
+try:
+    from requests_toolbelt.utils import dump
+except ImportError:
+    dump = None
 
 # ------------------------------------------------------------------------------- #
 
@@ -65,7 +70,6 @@ from .performance import PerformanceMonitor, PerformanceProfiler
 from .challenge_response_system import ChallengeResponseSystem
 from .tls_fingerprinting import TLSFingerprintingManager
 from .anti_detection import AntiDetectionManager
-from .cloudflare_v3 import CloudflareV3
 from .cookie_manager import CookieManager
 from .circuit_breaker import CircuitBreaker
 from .enhanced_spoofing import SpoofingCoordinator
@@ -74,10 +78,19 @@ from .adaptive_timing import SmartTimingOrchestrator
 from .ml_optimization import MLBypassOrchestrator
 from .enhanced_error_handling import EnhancedErrorHandler
 from .hybrid_engine import HybridEngine
+from .browser_solver import (
+    BrowserSolver,
+    BrowserEscalationError,
+    ClearanceStore,
+    available_engines as available_browser_engines,
+    detect_challenge,
+    escalation_needed,
+)
+from .browser_engines import BrowserUnavailableError
 
 # ------------------------------------------------------------------------------- #
 
-__version__ = '3.8.3'
+__version__ = '3.9.0'
 
 # ------------------------------------------------------------------------------- #
 
@@ -236,7 +249,7 @@ class CloudScraperMixin(object):
         self.learn_from_success = kwargs.pop('learn_from_success', True)
         self.ai_client = None
         
-        if self.ai_optimize:
+        if self.ai_optimize and ai_urllib4 is not None:
             try:
                 self.ai_client = ai_urllib4.SmartClient(
                     ai_optimize=True,
@@ -390,6 +403,18 @@ class CloudScraperMixin(object):
         enable_ml_optimization = kwargs.pop('enable_ml_optimization', True)
         enable_enhanced_error_handling = kwargs.pop('enable_enhanced_error_handling', True)
 
+        # Browser escalation (managed challenges / Turnstile)
+        self.browser_escalation = kwargs.pop('browser_escalation', False)
+        self.browser_engine = kwargs.pop('browser_engine', 'auto')
+        self.browser_channel = kwargs.pop('browser_channel', None)
+        self.browser_headless = kwargs.pop('browser_headless', None)
+        self.browser_timeout = kwargs.pop('browser_timeout', 45.0)
+        self.browser_state_dir = kwargs.pop('browser_state_dir', None)
+        self.browser_interactive = kwargs.pop('browser_interactive', False)
+        self.browser_clearance_ttl = kwargs.pop('browser_clearance_ttl', 1800)
+        self.browser_max_escalations = kwargs.pop('browser_max_escalations', 1)
+        self._escalation_attempts = 0
+
         # Clean up any remaining custom parameters that shouldn't go to Session
         custom_params = [
             'metrics_history_size', 'config_file', 'config_dict',
@@ -409,7 +434,11 @@ class CloudScraperMixin(object):
             'enable_adaptive_timing', 'behavior_profile', 'enable_ml_optimization',
             'enable_enhanced_error_handling',
             # New Unified parameters
-            'ai_optimize', 'learn_from_success', 'tls_profile', 'randomize', 'http2_priority'
+            'ai_optimize', 'learn_from_success', 'tls_profile', 'randomize', 'http2_priority',
+            # Browser escalation parameters
+            'browser_escalation', 'browser_engine', 'browser_channel', 'browser_headless', 'browser_timeout',
+            'browser_state_dir', 'browser_interactive', 'browser_clearance_ttl',
+            'browser_max_escalations', 'escalate_on_challenge'
         ]
         for param in custom_params:
             kwargs.pop(param, None)
@@ -552,6 +581,21 @@ class CloudScraperMixin(object):
         except ImportError:
             self.hybrid_engine = None
 
+        # Browser escalation: last-resort solver for managed challenges and
+        # Turnstile, which cannot be answered from pure Python.
+        if self.browser_escalation:
+            self.browser_solver = BrowserSolver(
+                engine=self.browser_engine,
+                headless=False if self.browser_interactive else self.browser_headless,
+                timeout=self.browser_timeout,
+                clearance_ttl=self.browser_clearance_ttl,
+                store=ClearanceStore(self.browser_state_dir, default_ttl=self.browser_clearance_ttl),
+                channel=self.browser_channel,
+                debug=self.debug,
+            )
+        else:
+            self.browser_solver = None
+
         # Allow pickle serialization
         copyreg.pickle(ssl.SSLContext, lambda obj: (obj.__class__, (obj.protocol,)))
 
@@ -584,6 +628,7 @@ class CloudScraperMixin(object):
         self.ml_optimizer = None
         self.enhanced_error_handler = None
         self.hybrid_engine = None
+        self.browser_solver = None
         self.performance_monitor = None
         
         # Close the actual requests.Session
@@ -622,7 +667,7 @@ class CloudScraperMixin(object):
             return
         try:
             # Check if it has a request and connection before dumping
-            if hasattr(req, 'request') and hasattr(req, 'connection'):
+            if dump is not None and hasattr(req, 'request') and hasattr(req, 'connection'):
                 print(dump.dump_all(req).decode('utf-8', errors='backslashreplace'))
             else:
                 print(f"Debug: Response status {req.status_code} for URL {req.url}")
@@ -635,8 +680,11 @@ class CloudScraperMixin(object):
     # ------------------------------------------------------------------------------- #
 
     def decodeBrotli(self, resp):
+        if ai_urllib4 is None:
+            return resp
         try:
-            if ai_urllib4.__version__ < '1.1.2' and resp.headers.get('Content-Encoding') == 'br':
+            ver_tuple = tuple(int(p) for p in ai_urllib4.__version__.split('.')[:3])
+            if ver_tuple < (1, 1, 2) and resp.headers.get('Content-Encoding') == 'br':
                 if self.allow_brotli and resp._content:
                     resp._content = brotli.decompress(resp.content)
                 else:
@@ -646,7 +694,7 @@ class CloudScraperMixin(object):
                         'But option allow_brotli is set to False, '
                         'We will not continue to decompress.'
                     )
-        except (ImportError, AttributeError):
+        except (ImportError, AttributeError, ValueError):
             # Handle case where urllib3 structure is different
             pass
 
@@ -1041,9 +1089,20 @@ class CloudScraperMixin(object):
                     response = self.cloudflare_v1.Challenge_Response(response, **kwargs)
                     return response
 
+            # ------------------------------------------------------------------ #
+            # Browser escalation: managed challenges and Turnstile are verified
+            # against DOM/browser state, so no Python interpreter can answer
+            # them. Hand off to a stealth browser once and reuse the clearance.
+            # ------------------------------------------------------------------ #
+            if self.browser_solver and escalation_needed(response):
+                escalated = self._browser_escalate(method, url, response, *args, **kwargs)
+                if escalated is not None:
+                    return escalated
+
             # Reset solve depth counter if no challenge was detected
             if not getattr(response, 'is_redirect', False) and response.status_code not in [429, 503]:
                 self._solveDepthCnt = 0
+                self._escalation_attempts = 0
                 # Reset 403 retry count on successful request (ONLY if not in retry mode)
                 if response.status_code == 200 and not hasattr(self, '_in_403_retry'):
                     self._403_retry_count = 0
@@ -1357,21 +1416,119 @@ class CloudScraperMixin(object):
             return self.performance_monitor.optimize_performance()
         return {}
 
+    # ------------------------------------------------------------------------------- #
+    # Browser escalation
+    # ------------------------------------------------------------------------------- #
+
+    def get_clearance(self, url, proxy=None, force=False):
+        """
+        Obtain (or reuse) a browser-issued clearance profile for ``url``.
+
+        Returns a :class:`cloudscraper.browser_solver.BrowserProfile`, which
+        carries the ``cf_clearance`` cookie together with the User-Agent, client
+        hints and proxy that earned it - all three are bound together by
+        Cloudflare, so they must be replayed together.
+
+        Raises:
+            BrowserEscalationError: the browser ran but no clearance appeared.
+            BrowserUnavailableError: no stealth engine is installed.
+        """
+        if self.browser_solver is None:
+            self.browser_solver = BrowserSolver(
+                engine=self.browser_engine,
+                headless=False if self.browser_interactive else self.browser_headless,
+                timeout=self.browser_timeout,
+                clearance_ttl=self.browser_clearance_ttl,
+                store=ClearanceStore(self.browser_state_dir, default_ttl=self.browser_clearance_ttl),
+                channel=self.browser_channel,
+                debug=self.debug,
+            )
+        return self.browser_solver.solve(url, proxy=proxy, force=force)
+
+    def _browser_escalate(self, method, url, response, *args, **kwargs):
+        """
+        Solve a challenge in a stealth browser, pin the resulting state on this
+        session and replay the request once.
+
+        Returns the retried response, or ``None`` when escalation was skipped or
+        failed - in which case the original response is returned to the caller.
+        """
+        if self.browser_solver is None:
+            return None
+
+        if self._escalation_attempts >= self.browser_max_escalations:
+            if self.debug:
+                print('Browser escalation: attempt limit reached, returning response')
+            return None
+
+        challenge_kind = detect_challenge(response)
+        if challenge_kind == 'blocked':
+            # A hard block (WAF rule, ASN ban) is not solvable by a browser.
+            if self.debug:
+                print('Browser escalation: hard block detected, not solvable in a browser')
+            return None
+
+        self._escalation_attempts += 1
+
+        proxy = kwargs.get('proxies') or getattr(self, 'proxies', None)
+        domain = urlparse(url).netloc
+
+        cached = self.browser_solver.cached(url, proxy)
+        if self.debug:
+            if cached is not None:
+                print(
+                    f'Browser escalation: {challenge_kind} challenge on {domain}, '
+                    f'reusing cached clearance ({cached.age:.0f}s old)'
+                )
+            else:
+                print(f'Browser escalation: {challenge_kind} challenge on {domain}, launching browser...')
+
+        try:
+            profile = self.browser_solver.solve(url, proxy=proxy)
+        except BrowserEscalationError as exc:
+            if self.debug:
+                print(f'Browser escalation failed: {exc}')
+            if self.circuit_breaker:
+                self.circuit_breaker.record_failure(domain, 'browser_escalation')
+            return None
+        except (BrowserUnavailableError, ValueError, RuntimeError) as exc:
+            if self.debug:
+                print(f'Browser escalation unavailable: {exc}')
+            return None
+
+        # Pin UA + client hints + cookies together: a clearance replayed with a
+        # different fingerprint is rejected by Cloudflare.
+        profile.apply_to(self)
+
+        if self.cookie_manager:
+            self.cookie_manager.save_cookies(domain, profile.cookies)
+
+        if self.debug:
+            print(
+                f'Browser escalation: got cf_clearance via {profile.engine} '
+                f'({len(profile.cookies)} cookies), replaying request'
+            )
+
+        retry_kwargs = dict(kwargs)
+        retry_kwargs.pop('impersonate', None)
+
+        if self._solveDepthCnt >= self.solveDepth:
+            self._solveDepthCnt = 0
+
+        return self.request(method, url, *args, **retry_kwargs)
+
+    # ------------------------------------------------------------------------------- #
+
     def _is_challenge_response(self, response):
-        """Check if response contains a Cloudflare challenge"""
-        if response.status_code != 403:
-            return False
+        """
+        Check whether a response is a Cloudflare challenge.
 
-        challenge_indicators = [
-            'Just a moment...',
-            'Checking your browser',
-            'window._cf_chl_opt',
-            'challenge-platform',
-            'cf-mitigated'
-        ]
-
-        content_lower = response.text.lower()
-        return any(indicator.lower() in content_lower for indicator in challenge_indicators)
+        Delegates to :func:`cloudscraper.browser_solver.detect_challenge`, which
+        keys off Cloudflare's own ``cf-mitigated`` header instead of scanning
+        page text for a handful of English phrases (the old behaviour missed
+        every non-English interstitial).
+        """
+        return detect_challenge(response) is not None
 
     # ------------------------------------------------------------------------------- #
 

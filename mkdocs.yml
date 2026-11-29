@@ -46,5 +46,6 @@ nav:
   - Home: index.md
   - Getting Started: getting-started.md
   - Advanced Usage: advanced-usage.md
+  - Browser Escalation: browser-escalation.md
   - Real-World Examples: examples.md
   - API Reference: api.md

@@ -2,6 +2,46 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.9.0] - 2026-11-21
+
+### 🧠 **BROWSER ESCALATION - Managed Challenges & Turnstile**
+
+Cloudflare's managed challenge and Turnstile modes cannot be answered from
+Python: the payload depends on DOM, canvas/WebGL and TLS state, and the resulting
+`cf_clearance` is bound to the client IP, User-Agent and fingerprint. This
+release adds a browser tier that solves those once and feeds the fast HTTP path.
+
+- **NEW**: `browser_escalation=True` automatically escalates a detected managed
+  challenge to a stealth browser, pins the resulting state on the session and
+  replays the request once.
+- **NEW**: `CloudScraper.get_clearance(url)` returns a `BrowserProfile`
+  (`cf_clearance`, User-Agent, `sec-ch-ua*` client hints, proxy).
+- **NEW**: stealth engine adapters — `camoufox` (best), `patchright` (patched
+  Playwright + real Chrome) and `playwright` (fallback), auto-selected.
+- **NEW**: `browser_channel="chrome"` drives the real installed Chrome, avoiding
+  a separate Chromium download.
+- **NEW**: clearance cache keyed by `(domain, proxy)`. A clearance earned through
+  one exit IP is never served for another.
+- **Verified live**: `https://www.patreon.com/` returns `200` (1.47 MB) with a
+  replayed browser clearance, and the second run reuses the cached profile
+  without launching a browser.
+
+### 🔍 **Challenge detection rewritten**
+
+- `detect_challenge()` classifies `managed` / `turnstile` / `jsd` / `blocked` /
+  `None`, keying off Cloudflare's own `cf-mitigated` header instead of scanning
+  page text for a few English phrases (the old check missed every non-English
+  interstitial and any non-403 challenge).
+- Successful `200` responses are never treated as challenges, even when the page
+  embeds a Turnstile/reCAPTCHA widget. `data-sitekey` was dropped as a marker: it
+  is shared with reCAPTCHA/hCaptcha and caused false positives.
+- `cf-ray` is used as a Cloudflare signal when an origin overrides `Server`.
+- `_is_challenge_response()` now delegates to the same classifier.
+
+### 📦 **Packaging**
+
+- New extras: `[escalation]` (camoufox + patchright) and an updated `[browser]`.
+
 ## [3.8.4] - 2026-02-05
 
 ### 🚀 **TURBO MODE - Maximum Speed Bypass**

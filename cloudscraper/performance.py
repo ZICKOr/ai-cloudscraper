@@ -4,7 +4,10 @@ Performance optimization utilities for CloudScraper
 import time
 import gc
 import threading
-import psutil
+try:
+    import psutil
+except ImportError:
+    psutil = None
 import weakref
 from typing import Dict, Any, Optional, List, Callable
 from functools import wraps
@@ -120,14 +123,18 @@ class PerformanceProfiler:
     
     def _get_memory_usage(self) -> float:
         """Get current memory usage in MB"""
+        if psutil is None:
+            return 0.0
         try:
             process = psutil.Process()
             return process.memory_info().rss / 1024 / 1024  # Convert to MB
-        except:
+        except Exception:
             return 0.0
     
     def _get_system_info(self) -> Dict[str, Any]:
         """Get system information"""
+        if psutil is None:
+            return {}
         try:
             return {
                 'cpu_count': psutil.cpu_count(),
@@ -136,7 +143,7 @@ class PerformanceProfiler:
                 'memory_available': psutil.virtual_memory().available / 1024 / 1024 / 1024,  # GB
                 'memory_percent': psutil.virtual_memory().percent
             }
-        except:
+        except Exception:
             return {}
     
     def reset(self):
@@ -199,6 +206,8 @@ class MemoryOptimizer:
     
     def get_memory_usage(self) -> Dict[str, float]:
         """Get detailed memory usage information"""
+        if psutil is None:
+            return {}
         try:
             process = psutil.Process()
             memory_info = process.memory_info()
@@ -209,7 +218,7 @@ class MemoryOptimizer:
                 'percent': process.memory_percent(),
                 'available_mb': psutil.virtual_memory().available / 1024 / 1024
             }
-        except:
+        except Exception:
             return {}
     
     def optimize_memory(self):

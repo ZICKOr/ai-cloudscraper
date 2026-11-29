@@ -29,10 +29,12 @@ class AsyncCloudScraper:
                  proxy_options: Optional[Dict[str, Any]] = None,
                  max_concurrent_requests: int = 10,
                  request_delay_range: tuple = (0.5, 2.0),
+                 verify_ssl: bool = True,
                  debug: bool = False,
                  **kwargs):
         
         self.debug = debug
+        self.verify_ssl = verify_ssl
         self.max_concurrent_requests = max_concurrent_requests
         self.request_delay_range = request_delay_range
         self.session_start_time = time.time()
@@ -40,6 +42,7 @@ class AsyncCloudScraper:
         
         # Request throttling
         self._semaphore = asyncio.Semaphore(max_concurrent_requests)
+        self._throttle_lock = asyncio.Lock()
         self._last_request_times = {}
         
         # Session configuration
@@ -103,7 +106,7 @@ class AsyncCloudScraper:
                     limit_per_host=30,
                     ttl_dns_cache=300,
                     use_dns_cache=True,
-                    ssl=False  # We'll handle SSL verification ourselves
+                    ssl=None if self.verify_ssl else False
                 )
 
             self._session = aiohttp.ClientSession(
@@ -119,22 +122,25 @@ class AsyncCloudScraper:
             
     async def _apply_request_throttling(self, url: str):
         """Apply request throttling to prevent overwhelming servers"""
-        async with self._semaphore:
-            # Per-domain throttling
-            domain = urlparse(url).netloc
-            current_time = time.time()
-            
-            if domain in self._last_request_times:
-                time_since_last = current_time - self._last_request_times[domain]
-                min_delay = random.uniform(*self.request_delay_range)
-                
-                if time_since_last < min_delay:
-                    sleep_time = min_delay - time_since_last
-                    if self.debug:
-                        print(f'⏱️ Throttling request to {domain}: sleeping {sleep_time:.2f}s')
-                    await asyncio.sleep(sleep_time)
-            
-            self._last_request_times[domain] = time.time()
+        domain = urlparse(url).netloc
+        min_delay = random.uniform(*self.request_delay_range)
+
+        while True:
+            sleep_time = 0.0
+            async with self._throttle_lock:
+                current_time = time.time()
+                if domain in self._last_request_times:
+                    time_since_last = current_time - self._last_request_times[domain]
+                    if time_since_last < min_delay:
+                        sleep_time = min_delay - time_since_last
+
+                if sleep_time <= 0.0:
+                    self._last_request_times[domain] = current_time
+                    return
+
+            if self.debug:
+                print(f'⏱️ Throttling request to {domain}: sleeping {sleep_time:.2f}s')
+            await asyncio.sleep(sleep_time)
             
     async def _apply_stealth_techniques(self, method: str, url: str, **kwargs) -> Dict[str, Any]:
         """Apply stealth techniques to the request"""
@@ -161,48 +167,49 @@ class AsyncCloudScraper:
         Make an async HTTP request with Cloudflare bypass capabilities
         """
         await self._ensure_session()
-        
-        # Apply request throttling
-        await self._apply_request_throttling(url)
-        
-        # Apply stealth techniques
-        kwargs = await self._apply_stealth_techniques(method, url, **kwargs)
-        
-        # Handle proxy rotation
-        if not kwargs.get('proxy') and self.proxy_manager.proxies:
-            proxy_dict = self.proxy_manager.get_proxy()
-            if proxy_dict:
-                # aiohttp expects proxy as a string
-                kwargs['proxy'] = proxy_dict.get('https') or proxy_dict.get('http')
-        
-        # Track request count
-        self.request_count += 1
-        
-        try:
-            if self.debug:
-                print(f'🌐 Making {method} request to {url}')
-                
-            response = await self._session.request(method, url, **kwargs)
-            
-            # Report successful proxy use
-            if kwargs.get('proxy'):
-                proxy_dict = {'http': kwargs['proxy'], 'https': kwargs['proxy']}
-                self.proxy_manager.report_success(proxy_dict)
-                
-            if self.debug:
-                print(f'✅ Request completed: {response.status}')
-                
-            return response
-            
-        except (aiohttp.ClientProxyConnectionError, aiohttp.ClientConnectorError) as e:
-            # Report failed proxy use
-            if kwargs.get('proxy'):
-                proxy_dict = {'http': kwargs['proxy'], 'https': kwargs['proxy']}
-                self.proxy_manager.report_failure(proxy_dict)
-                
-            if self.debug:
-                print(f'❌ Request failed: {e}')
-            raise
+
+        async with self._semaphore:
+            # Apply request throttling
+            await self._apply_request_throttling(url)
+
+            # Apply stealth techniques
+            kwargs = await self._apply_stealth_techniques(method, url, **kwargs)
+
+            # Handle proxy rotation
+            if not kwargs.get('proxy') and self.proxy_manager.proxies:
+                proxy_dict = self.proxy_manager.get_proxy()
+                if proxy_dict:
+                    # aiohttp expects proxy as a string
+                    kwargs['proxy'] = proxy_dict.get('https') or proxy_dict.get('http')
+
+            # Track request count
+            self.request_count += 1
+
+            try:
+                if self.debug:
+                    print(f'🌐 Making {method} request to {url}')
+
+                response = await self._session.request(method, url, **kwargs)
+
+                # Report successful proxy use
+                if kwargs.get('proxy'):
+                    proxy_dict = {'http': kwargs['proxy'], 'https': kwargs['proxy']}
+                    self.proxy_manager.report_success(proxy_dict)
+
+                if self.debug:
+                    print(f'✅ Request completed: {response.status}')
+
+                return response
+
+            except (aiohttp.ClientProxyConnectionError, aiohttp.ClientConnectorError) as e:
+                # Report failed proxy use
+                if kwargs.get('proxy'):
+                    proxy_dict = {'http': kwargs['proxy'], 'https': kwargs['proxy']}
+                    self.proxy_manager.report_failure(proxy_dict)
+
+                if self.debug:
+                    print(f'❌ Request failed: {e}')
+                raise
             
     async def get(self, url: str, **kwargs) -> aiohttp.ClientResponse:
         """Make an async GET request"""
@@ -244,9 +251,10 @@ class AsyncCloudScraper:
         """
         tasks = []
         for req in requests:
-            method = req.pop('method')
-            url = req.pop('url')
-            task = asyncio.create_task(self.request(method, url, **req))
+            req_data = dict(req)
+            method = req_data.pop('method')
+            url = req_data.pop('url')
+            task = asyncio.create_task(self.request(method, url, **req_data))
             tasks.append(task)
             
         return await asyncio.gather(*tasks, return_exceptions=True)

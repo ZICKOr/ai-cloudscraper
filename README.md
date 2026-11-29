@@ -9,7 +9,7 @@
 [![Downloads](https://static.pepy.tech/badge/ai-cloudscraper/month)](https://pepy.tech/project/ai-cloudscraper)
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/ai-cloudscraper?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/ai-cloudscraper)
 [![Python Versions](https://img.shields.io/pypi/pyversions/ai-cloudscraper.svg?style=flat-square)](https://pypi.org/project/ai-cloudscraper/)
-[![License](https://img.shields.io/pypi/l/ai-cloudscraper.svg?style=flat-square)](https://github.com/zinzied/cloudscraper/blob/master/LICENSE)
+[![License](https://img.shields.io/pypi/l/ai-cloudscraper.svg?style=flat-square)](https://github.com/zinzied/ai-cloudscraper/blob/master/LICENSE)
 
 
 > [!TIP]
@@ -22,6 +22,46 @@ A powerful, actively maintained Python library to bypass Cloudflare's anti-bot p
 *   ✅ **Hybrid Engine**: Combines the speed of `requests` with the power of a real browser when needed.
 *   ✅ **Actively Maintained**: Weekly updates to stay ahead of Cloudflare (2026 Ready).
 *   ✅ **AI Powered**: Uses Google Gemini to visually solve complex CAPTCHAs.
+
+## 🧠 **NEW: Browser Escalation** - Managed Challenges & Turnstile
+
+Since 2024 Cloudflare's managed challenge and Turnstile modes cannot be answered from Python at all: the browser must return a payload derived from the DOM, canvas/WebGL and the TLS stack, after which Cloudflare issues a `cf_clearance` cookie **bound to the client IP, User-Agent and fingerprint**.
+
+Browser escalation solves that once in a *stealth* browser, then hands the state back to the fast HTTP client:
+
+```python
+import cloudscraper
+
+scraper = cloudscraper.create_scraper(
+    browser_escalation=True,      # opt in (default: off)
+    browser_engine="auto",        # camoufox -> patchright -> playwright
+    browser_channel="chrome",     # optional: use your real installed Chrome
+    browser_timeout=60,
+)
+
+response = scraper.get("https://www.patreon.com/")
+print(response.status_code, len(response.text))   # 200, 1470201 (verified)
+```
+
+Or harvest the clearance yourself:
+
+```python
+profile = scraper.get_clearance("https://example.com/protected")
+profile.cookies      # cf_clearance + friends
+profile.user_agent   # the UA that earned it
+profile.headers      # matching sec-ch-ua client hints
+profile.apply_to(scraper)   # pins UA + hints + cookies together
+```
+
+| Engine | Path | Notes |
+|--------|------|-------|
+| `camoufox` | patched Firefox | Strongest fingerprint, no display needed (`headless="virtual"`) |
+| `patchright` | patched Playwright + Chrome | Closes the usual CDP leaks |
+| `playwright` | stock Playwright | Detectable, last resort |
+
+Install with `pip install "ai-cloudscraper[escalation]"` then `camoufox fetch` (or `patchright install chrome`).
+
+> **Why the profile matters:** replaying `cf_clearance` with a different User-Agent or through a different proxy IP is rejected. Clearances are cached per `(domain, proxy)` and the UA rotator is frozen while one is live. Full details: [docs/browser-escalation.md](docs/browser-escalation.md).
 
 ## 🚀 **NEW: Turbo Mode (v3.8.4)** - 3-5x Faster Bypasses
 
@@ -382,7 +422,7 @@ solution = solver.solve(script_content)
 > ```bash
 > python examples/enhanced_bypass_demo.py
 > ```
-> If it works, **[give us a star!](https://github.com/zinzied/cloudscraper)** ⭐
+> If it works, **[give us a star!](https://github.com/zinzied/ai-cloudscraper)** ⭐
 
 ### 📚 **Documentation**
 
