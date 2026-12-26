@@ -76,7 +76,6 @@ dependencies = [
     "certifi>=2024.12.14",
     "aiohttp>=3.11.0",
     "typing-extensions>=4.12.0",
-    "ai-urllib4>=2.1.5",
     "psutil>=5.9.0",
     "PyYAML>=6.0.0"
 ]
@@ -185,6 +184,7 @@ warn_unreachable = true
 strict_equality = true
 
 [tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
 minversion = "8.0"
 addopts = "-ra -q --strict-markers --strict-config"
 testpaths = ["cloudscraper/tests"]

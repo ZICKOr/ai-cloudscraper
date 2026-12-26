@@ -147,6 +147,7 @@ Thumbs.db
 # Test files
 test_*.py
 *_test.py
+!cloudscraper/tests/test_*.py
 debug_*.py
 
 # Logic Protection

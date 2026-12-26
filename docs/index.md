@@ -26,7 +26,6 @@ This **Hybrid Edition** includes the revolutionary **Hybrid Engine**, integratin
 
 The Hybrid Engine and AI capabilities are built upon these cutting-edge libraries:
 
-- **[ai-urllib4](https://github.com/zinzied/ai-urllib4)**: The next-generation HTTP client for Python.
 - **[TLS-Chameleon](https://github.com/zinzied/TLS-Chameleon)**: Advanced TLS fingerprinting library.
 - **[Py-Parkour](https://github.com/zinzied/Py-Parkour)**: The "Browser Bridge" for solving complex challenges.
 

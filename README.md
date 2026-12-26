@@ -149,7 +149,6 @@ The **Hybrid Engine** is a game-changer that combines two powerful technologies:
 
 The Hybrid Engine and AI capabilities are built upon these cutting-edge libraries:
 
-- **[ai-urllib4](https://github.com/zinzied/ai-urllib4)**: The next-generation HTTP client for Python, featuring HTTP/2 support, advanced compression (Brotli/Zstd), and AI-optimized connection handling.
 - **[TLS-Chameleon](https://github.com/zinzied/TLS-Chameleon)**: Advanced TLS fingerprinting library that perfectly mimics real browser TLS handshakes (JA3/JA4) to evade detection.
 - **[Py-Parkour](https://github.com/zinzied/Py-Parkour)**: The "Browser Bridge" that seamlessly orchestrates real browser interactions (via Playwright) for solving complex challenges and enhancing stealth.
 

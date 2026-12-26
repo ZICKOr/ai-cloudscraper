@@ -3,10 +3,6 @@ import platform
 import requests
 import ssl
 import sys
-try:
-    import ai_urllib4
-except ImportError:
-    ai_urllib4 = None
 
 from collections import OrderedDict
 from . import __version__ as cloudscraper_version
@@ -59,7 +55,6 @@ def systemInfo():
         ('interpreter', _pythonVersion()),
         ('cloudscraper', cloudscraper_version),
         ('requests', requests.__version__),
-        ('ai-urllib4', getattr(ai_urllib4, '__version__', 'not installed') if ai_urllib4 is not None else 'not installed'),
         ('OpenSSL', OrderedDict(
             [
                 ('version', ssl.OPENSSL_VERSION),

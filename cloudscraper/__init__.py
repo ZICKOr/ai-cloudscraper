@@ -2,10 +2,6 @@
 
 import logging
 import requests
-try:
-    import ai_urllib4
-except ImportError:
-    ai_urllib4 = None
 import sys
 import ssl
 import time
@@ -77,6 +73,7 @@ from .intelligent_challenge_system import IntelligentChallengeSystem
 from .adaptive_timing import SmartTimingOrchestrator
 from .ml_optimization import MLBypassOrchestrator
 from .enhanced_error_handling import EnhancedErrorHandler
+from .domain_insights import DomainInsights
 from .hybrid_engine import HybridEngine
 from .browser_solver import (
     BrowserSolver,
@@ -244,23 +241,10 @@ class CloudScraperMixin(object):
 
         self.interpreter = kwargs.pop('interpreter', default_interpreter)
 
-        # AI-Urllib4 / Intelligent Request options
+        # Lightweight local domain insights (no external HTTP client needed)
         self.ai_optimize = kwargs.pop('ai_optimize', False)
         self.learn_from_success = kwargs.pop('learn_from_success', True)
-        self.ai_client = None
-        
-        if self.ai_optimize and ai_urllib4 is not None:
-            try:
-                self.ai_client = ai_urllib4.SmartClient(
-                    ai_optimize=True,
-                    learn_from_success=self.learn_from_success,
-                    adaptive_headers=True,  # Enable adaptive header optimization
-                    domain_memory=True  # Enable domain-specific learning
-                )
-            except (AttributeError, Exception) as e:
-                if self.debug:
-                    print(f"AI-Urllib4 initialization failed: {e}")
-                pass
+        self.ai_client = DomainInsights() if self.ai_optimize else None
 
         # TLS-Chameleon Enhanced Profile options
         self.tls_profile = kwargs.pop('tls_profile', None)
@@ -680,22 +664,21 @@ class CloudScraperMixin(object):
     # ------------------------------------------------------------------------------- #
 
     def decodeBrotli(self, resp):
-        if ai_urllib4 is None:
-            return resp
+        # urllib3 >= 1.1.2 decodes Brotli itself when brotli is installed.
         try:
-            ver_tuple = tuple(int(p) for p in ai_urllib4.__version__.split('.')[:3])
+            import urllib3
+            ver_tuple = tuple(int(p) for p in urllib3.__version__.split('.')[:3])
             if ver_tuple < (1, 1, 2) and resp.headers.get('Content-Encoding') == 'br':
                 if self.allow_brotli and resp._content:
                     resp._content = brotli.decompress(resp.content)
                 else:
                     logging.warning(
-                        f'You\'re running ai-urllib4 {ai_urllib4.__version__}, Brotli content detected, '
+                        f'You\'re running urllib3 {urllib3.__version__}, Brotli content detected, '
                         'Which requires manual decompression, '
                         'But option allow_brotli is set to False, '
                         'We will not continue to decompress.'
                     )
         except (ImportError, AttributeError, ValueError):
-            # Handle case where urllib3 structure is different
             pass
 
         return resp
@@ -873,12 +856,15 @@ class CloudScraperMixin(object):
                     self.perform_request(method, url, *args, **kwargs)
                 )
 
-                # AI Learning from success/failure
-                if self.ai_optimize and self.ai_client:
+                # Learn per-domain outcomes from responses
+                if self.ai_optimize and self.ai_client and self.learn_from_success:
                     try:
-                        self.ai_client.learn_from_response(response)
-                    except (AttributeError, Exception):
-                        pass
+                        self.ai_client.record(
+                            url, response, time.time() - request_start_time
+                        )
+                    except Exception as e:
+                        if self.debug:
+                            print(f"Domain insight update failed: {e}")
 
                 # Report successful proxy use if applicable
                 if kwargs.get('proxies') and hasattr(self, 'proxy_manager'):
@@ -1680,6 +1666,18 @@ class CloudScraperMixin(object):
         
         return content_length
     
+    def get_domain_insights(self, domain):
+        """Get local per-domain request insights (ai_optimize must be enabled)."""
+        if self.ai_client:
+            return self.ai_client.get_domain_insights(domain)
+        return {"status": "Insights disabled; pass ai_optimize=True to enable"}
+
+    def get_optimization_report(self):
+        """Get a summary of learned per-domain request stats."""
+        if self.ai_client:
+            return self.ai_client.get_optimization_report()
+        return {"enabled": False, "domains": {}}
+
     def get_enhanced_statistics(self):
         """Get comprehensive statistics from all enhanced systems"""
         stats = {
@@ -1852,10 +1850,10 @@ class UnifiedSession(CloudScraper):
         super(UnifiedSession, self).__init__(*args, **kwargs)
 
     def get_domain_insights(self, domain):
-        """Get AI insights for a specific domain if AI-Urllib4 is enabled"""
-        if self.ai_client and hasattr(self.ai_client, 'get_domain_insights'):
+        """Get local per-domain insights when ai_optimize is enabled."""
+        if self.ai_client:
             return self.ai_client.get_domain_insights(domain)
-        return {"status": "AI Optimization not active or insights not available"}
+        return {"status": "Insights disabled; pass ai_optimize=True to enable"}
 
 
 # ------------------------------------------------------------------------------- #
