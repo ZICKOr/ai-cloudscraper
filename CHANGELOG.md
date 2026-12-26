@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.10.0] - 2026-12-26
+
+### ⚡ **`curl_cffi` TLS TRANSPORT & FINGERPRINT-BOUND SESSIONS**
+
+- **NEW**: optional `curl_cffi` transport (`transport="auto" | "curl_cffi" | "requests"`), install with `pip install "ai-cloudscraper[transport]"`.
+- **NEW**: `mode="auto"` end-to-end pipeline — TLS-impersonated fast HTTP, trust-builder fallback, browser escalation and AI optimization.
+- **NEW**: auto-map browser UA/profiles to working TLS impersonation profiles; skip known-bad profiles.
+- **NEW**: sticky per-host proxy sessions with TTL, ban clearing and challenge counting.
+- **FIX**: cookie cache is bound to the UA/TLS fingerprint, so stale `cf_clearance` cookies are no longer replayed with mismatched fingerprints.
+- **FIX**: replaced outdated 2016-era User-Agents with modern Chrome/Firefox UAs.
+- **FIX**: removed fake automation headers (`X-Canvas-Fingerprint`, `X-WebGL-Fingerprint`, `X-Viewport-Focus`, `Screen-Width`, etc.) that WAFs flag.
+- **NEW**: benchmark harness `benchmarks/benchmark_antibot.py` and offline tests.
+
 ## [3.9.0] - 2026-11-21
 
 ### 🧠 **BROWSER ESCALATION - Managed Challenges & Turnstile**
