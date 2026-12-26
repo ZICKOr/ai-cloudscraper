@@ -79,37 +79,38 @@ class GhostCursor:
 class AIVisionSolver:
     """Uses computer vision to detect UI elements without querying the DOM."""
     @staticmethod
-    async def find_checkbox(page: Page, debug: bool = False) -> Optional[Dict[str, float]]:
-        """Find the Cloudflare Turnstile checkbox visually."""
+    async def find_checkbox(page: Page, debug: bool = False, clip: Optional[Dict[str, float]] = None) -> Optional[Dict[str, float]]:
+        """Find the Cloudflare Turnstile checkbox visually (optionally inside clip)."""
         if not HAS_PILLOW:
             return None
         try:
-            screenshot_bytes = await page.screenshot(type='png')
+            kwargs = {'type': 'png'}
+            if clip:
+                kwargs['clip'] = clip
+            screenshot_bytes = await page.screenshot(**kwargs)
             img = Image.open(io.BytesIO(screenshot_bytes))
-            # Turnstile checkboxes usually have a specific color profile (#1A73E8 or similar)
-            # or a very specific layout. For this simplified AI version, we look for
-            # the "white target with blue border" pattern in a specific area.
-            # 1. Convert to RGB
             pixels = img.load()
             width, height = img.size
-            # Search for the blue border of the checkbox
-            # Typically RGB for Cloudflare blue is roughly (26, 115, 232)
             target_color = (26, 115, 232)
-            tolerance = 30
+            tolerance = 35
             found_points = []
-            for y in range(0, height, 5):
-                for x in range(0, width, 5):
+            for y in range(0, height, 3):
+                for x in range(0, width, 3):
                     r, g, b = pixels[x, y][:3]
                     if abs(r - target_color[0]) < tolerance and \
                        abs(g - target_color[1]) < tolerance and \
                        abs(b - target_color[2]) < tolerance:
                         found_points.append((x, y))
-            if len(found_points) > 50: # Cluster of blue pixels
+            if len(found_points) >= 8:
                 avg_x = sum(p[0] for p in found_points) / len(found_points)
                 avg_y = sum(p[1] for p in found_points) / len(found_points)
-                # Adjust for device scale factor
                 scale = await page.evaluate("window.devicePixelRatio")
-                return {'x': avg_x / scale, 'y': avg_y / scale}
+                off_x = (clip or {}).get('x', 0)
+                off_y = (clip or {}).get('y', 0)
+                return {
+                    'x': off_x + avg_x / scale,
+                    'y': off_y + avg_y / scale,
+                }
             return None
         except Exception as e:
             if debug: print(f"AIVision: Vision solve error: {e}")
@@ -178,6 +179,9 @@ class WarmRequest:
         except RuntimeError:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
+        if loop.is_closed():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
         if loop.is_running():
             import nest_asyncio
             nest_asyncio.apply()
@@ -222,13 +226,14 @@ class WarmRequest:
                 if 'Just a moment' in title or 'cf-turnstile' in content:
                     if self.debug: print("WarmRequest: Challenge detected. Attempting solve...")
                     await self._try_solve_turnstile(page)
+                    await self._wait_for_clearance(context, timeout=20)
                     try:
-                        await page.wait_for_function(
-                            "document.cookie.includes('cf_clearance') || document.cookie.includes('cf_chl_2')",
-                            timeout=15000
-                        )
-                    except: pass
-                status = 200 # Simplified
+                        await bot.goto(url)
+                        await asyncio.sleep(1)
+                        content = await page.content()
+                    except Exception:
+                        pass
+                status = 200
                 ua_string = await page.evaluate("navigator.userAgent")
                 return WarmResponse(
                     status_code=status,
@@ -247,7 +252,6 @@ class WarmRequest:
             {'width': 1440, 'height': 900}
         ]
         chosen_viewport = random.choice(viewports)
-        ua_string = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         async with async_playwright() as p:
             launch_kwargs = {
                 "headless": self.headless,
@@ -261,11 +265,23 @@ class WarmRequest:
             }
             if current_proxy:
                 launch_kwargs["proxy"] = {"server": current_proxy}
-            browser = await p.chromium.launch(**launch_kwargs)
+            # Prefer full Chromium new headless mode when available.
+            try:
+                browser = await p.chromium.launch(channel='chromium', **launch_kwargs)
+            except Exception:
+                browser = await p.chromium.launch(**launch_kwargs)
+            version = getattr(browser, 'version', '') or '131.0.0.0'
+            major = version.split('.')[0]
+            ua_string = (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            )
             # More realistic hardware simulation
             context = await browser.new_context(
                 viewport=chosen_viewport,
                 user_agent=ua_string,
+                locale='en-US',
+                timezone_id=random.choice(['America/New_York', 'Europe/London', 'Europe/Paris']),
                 device_scale_factor=random.choice([1, 1.25, 1.5]),
                 has_touch=random.choice([True, False]),
             )
@@ -277,11 +293,42 @@ class WarmRequest:
                 Object.defineProperty(navigator, 'deviceMemory', {{get: () => {random.choice([4, 8, 16])}}});
                 Object.defineProperty(navigator, 'plugins', {{get: () => [1,2,3,4,5]}});
                 Object.defineProperty(navigator, 'languages', {{get: () => ['en-US', 'en']}});
+                try {{
+                    Object.defineProperty(Navigator.prototype, 'userAgentData', {{
+                        get: () => ({{
+                            brands: [
+                                {{brand: 'Chromium', version: '{major}'}},
+                                {{brand: 'Google Chrome', version: '{major}'}},
+                                {{brand: 'Not_A Brand', version: '24'}}
+                            ],
+                            mobile: false,
+                            platform: 'Linux',
+                            getHighEntropyValues: async (hints) => ({{
+                                brands: [
+                                    {{brand: 'Chromium', version: '{major}'}},
+                                    {{brand: 'Google Chrome', version: '{major}'}},
+                                    {{brand: 'Not_A Brand', version: '24'}}
+                                ],
+                                mobile: false,
+                                platform: 'Linux',
+                                platformVersion: '6.5.0',
+                                architecture: 'x86',
+                                bitness: '64',
+                                uaFullVersion: '{major}.0.0.0',
+                                fullVersionList: [
+                                    {{brand: 'Chromium', version: '{major}.0.0.0'}},
+                                    {{brand: 'Google Chrome', version: '{major}.0.0.0'}},
+                                    {{brand: 'Not_A Brand', version: '24.0.0.0'}}
+                                ]
+                            }})
+                        }})
+                    }});
+                }} catch (e) {{}}
                 // Canvas Spoofing (slight noise)
                 const originalGetContext = HTMLCanvasElement.prototype.getContext;
                 HTMLCanvasElement.prototype.getContext = function(type, attributes) {{
                     const context = originalGetContext.call(this, type, attributes);
-                    if (type === '2d') {{
+                    if (type === '2d' && context) {{
                         const originalGetImageData = context.getImageData;
                         context.getImageData = function(x, y, w, h) {{
                             const imageData = originalGetImageData.call(this, x, y, w, h);
@@ -299,41 +346,69 @@ class WarmRequest:
             await page.add_init_script(DeepStealthAI.get_scripts())
             try:
                 if warm_first:
-                    await page.goto(f"https://{domain}")
-                    await self._simulate_human(page)
-                    links = await self._find_easy_links(page)
-                    for i, link in enumerate(links[:depth-1]):
-                        await page.goto(link)
+                    try:
+                        await page.goto(f"https://{domain}", wait_until='domcontentloaded')
                         await self._simulate_human(page)
-                        await asyncio.sleep(random.uniform(2, 4))
+                    except Exception:
+                        pass
+                    links = await self._find_easy_links(page)
+                    for link in links[:max(0, depth-1)]:
+                        try:
+                            await page.goto(link, wait_until='domcontentloaded')
+                            await self._simulate_human(page)
+                            await asyncio.sleep(random.uniform(1.5, 3.0))
+                        except Exception:
+                            pass
                 response = await page.goto(url, wait_until='domcontentloaded')
                 await asyncio.sleep(3)
                 content = await page.content()
                 title = await page.title()
-                if 'Just a moment' in title or 'cf-turnstile' in content:
+                challenge = (
+                    'Just a moment' in title
+                    or 'Just a moment' in content[:2000]
+                    or 'Performing security verification' in content[:3000]
+                    or 'challenges.cloudflare.com' in content[:20000]
+                )
+                if challenge:
                     if self.debug: print("WarmRequest: Challenge detected. Attempting solve...")
                     solved = await self._try_solve_turnstile(page)
-                    # Smart wait for any clearance cookies (as suggested by user feedback)
-                    try:
-                        if self.debug: print("WarmRequest: Waiting for clearance cookies...")
-                        await page.wait_for_function(
-                            "document.cookie.includes('cf_clearance') || document.cookie.includes('cf_chl_2')",
-                            timeout=15000
-                        )
-                        solved = True
-                    except:
-                        pass
-                    if not solved:
-                        try:
-                            await page.wait_for_function("!document.title.includes('Just a moment')", timeout=10000)
-                        except: pass
-                    if not solved and not self.headless:
+                    if self.debug: print("WarmRequest: Waiting for clearance cookies...")
+                    cleared = await self._wait_for_clearance(context, timeout=20)
+                    if not cleared and not solved:
+                        # Give auto-resolving managed challenges extra time.
+                        deadline = time.time() + 10
+                        while time.time() < deadline:
+                            await asyncio.sleep(1)
+                            try:
+                                title = await page.title()
+                                if 'Just a moment' not in title and 'Checking' not in title:
+                                    break
+                            except Exception:
+                                pass
+                        cleared = await self._wait_for_clearance(context, timeout=1)
+                    if not cleared and not solved and not self.headless:
                         print("Please solve manually and press ENTER...")
                         import sys; sys.stdin.readline()
-                    await asyncio.sleep(2)
+                        cleared = await self._wait_for_clearance(context, timeout=5)
+                    if cleared or solved:
+                        # Reload with the new clearance cookies to get the real page/status.
+                        try:
+                            await asyncio.sleep(random.uniform(0.8, 1.8))
+                            refreshed = await page.goto(url, wait_until='domcontentloaded')
+                            if refreshed is not None:
+                                response = refreshed
+                            await asyncio.sleep(1.5)
+                        except Exception:
+                            pass
                     content = await page.content()
+                    title = await page.title()
                 status = response.status if response else 200
-                if 'Access denied' in content: status = 403
+                if (
+                    'Just a moment' in title
+                    or 'Access denied' in content
+                    or 'Performing security verification' in content[:3000]
+                ):
+                    status = 403
                 return WarmResponse(
                     status_code=status,
                     text=content,
@@ -343,37 +418,64 @@ class WarmRequest:
                 )
             finally:
                 await browser.close()
+    async def _wait_for_clearance(self, context, timeout: float = 20) -> bool:
+        """Poll browser cookies for Cloudflare clearance, including HttpOnly cookies."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                names = {c['name'] for c in await context.cookies()}
+                if 'cf_clearance' in names or 'cf_chl_2' in names or 'cf_chl_3' in names:
+                    if self.debug:
+                        print(f"WarmRequest: Clearance received ({', '.join(sorted(names & {'cf_clearance', 'cf_chl_2', 'cf_chl_3'}))}).")
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.5)
+        return False
+
     async def _try_solve_turnstile(self, page: Page) -> bool:
-        """Attempt to auto-solve Turnstile challenge with human-like interactions."""
+        """Attempt to auto-solve an interactive Turnstile challenge."""
         try:
             await asyncio.sleep(2)
-            # 1. Detection: How the code "sees" the Turnstile frame
             frame = None
             for f in page.frames:
-                # We identify it by the known Cloudflare challenges domain
                 if 'challenges.cloudflare.com' in f.url:
                     frame = f
                     if self.debug:
                         print(f"WarmRequest: Detected Cloudflare Turnstile Frame! URL: {f.url[:100]}...")
                     break
             if not frame:
-                # Check for in-page scripts that might indicate a hidden challenge
                 content = await page.content()
                 if 'cf-turnstile' in content or 'request-id' in content:
                     if self.debug: print("WarmRequest: Possible hidden Turnstile/Managed challenge detected.")
                 return False
-            # 2. Clicking like a human
-            for sel in ['input[type="checkbox"]', '.cb-i', '[role="checkbox"]', '#challenge-stage']:
+
+            # Auto-resolving challenges have no interactive control; just wait.
+            try:
+                frame_html = await frame.content()
+                if 'Checking your Browser' in frame_html or 'security verification' in frame_html.lower():
+                    if self.debug:
+                        print("WarmRequest: Non-interactive challenge detected; waiting for auto-resolution.")
+                    return False
+            except Exception:
+                pass
+
+            frame_box = None
+            try:
+                iframe = page.locator('iframe[src*="challenges.cloudflare.com"]').first
+                frame_box = await iframe.bounding_box()
+            except Exception:
+                frame_box = None
+
+            for sel in ['input[type="checkbox"]', '.cb-i', '[role="checkbox"]', 'label', '#challenge-stage']:
                 try:
-                    checkbox = await frame.wait_for_selector(sel, timeout=3000)
+                    checkbox = await frame.wait_for_selector(sel, timeout=1500)
                     if checkbox:
                         if self.debug:
                             print(f"WarmRequest: Found interactive element ({sel}). Moving mouse like a human...")
                         box = await checkbox.bounding_box()
                         if box:
-                            # Move with Ghost Cursor (Bezier curve)
                             await GhostCursor.move(page, box['x'] + box['width']/2, box['y'] + box['height']/2)
-                            # Human-like click with random offset and delay
                             await page.mouse.move(
                                 box['x'] + box['width']/2 + random.randint(-4, 4),
                                 box['y'] + box['height']/2 + random.randint(-4, 4)
@@ -386,22 +488,34 @@ class WarmRequest:
                             if 'Success' in await frame.content():
                                 if self.debug: print("WarmRequest: Turnstile SUCCESS!")
                                 return True
-                except:
+                            return True
+                except Exception:
                     continue
-            # 3. AI Vision Fallback (If DOM clicking didn't result in success)
-            if HAS_PILLOW:
+
+            # Coordinate click inside the widget area if DOM controls are absent.
+            if frame_box:
+                x = frame_box['x'] + min(35, max(20, frame_box['width'] * 0.1))
+                y = frame_box['y'] + frame_box['height'] / 2
+                try:
+                    await GhostCursor.move(page, x, y)
+                    await page.mouse.click(x, y)
+                    if self.debug: print("WarmRequest: Clicked Turnstile widget area.")
+                    await asyncio.sleep(2)
+                except Exception:
+                    pass
+
+            # AI Vision fallback restricted to the widget crop.
+            if HAS_PILLOW and frame_box:
                 if self.debug: print("WarmRequest: AI Vision Mode - Searching for checkbox visually...")
-                vision_coords = await AIVisionSolver.find_checkbox(page, self.debug)
+                vision_coords = await AIVisionSolver.find_checkbox(page, self.debug, clip=frame_box)
                 if vision_coords:
                     if self.debug: print(f"WarmRequest: AI Vision found target at {vision_coords}. Moving mouse...")
                     await GhostCursor.move(page, vision_coords['x'], vision_coords['y'])
-                    # Human jitter click
                     await page.mouse.move(vision_coords['x'] + random.randint(-2, 2), vision_coords['y'] + random.randint(-2, 2))
                     await page.mouse.down()
                     await asyncio.sleep(random.uniform(0.1, 0.3))
                     await page.mouse.up()
-                    if self.debug: print("WarmRequest: AI Vision click performed.")
-                    await asyncio.sleep(3)
+                    await asyncio.sleep(2)
                     return True
             return False
         except Exception as e:

@@ -55,6 +55,20 @@ class TestLiveAntiBot(unittest.TestCase):
                 if "cf-mitigated" in response.headers:
                     self.assertEqual(response.headers.get("cf-mitigated"), "challenge")
 
+    def test_warm_get_bypass_turns_403_to_200(self):
+        from cloudscraper.trust_builder import warm_get
+
+        response = warm_get(
+            "https://nowsecure.nl/",
+            disguise=True,
+            depth=5,
+            debug=False,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("cf_clearance", response.cookies)
+        self.assertGreater(len(response.text), 5000)
+        self.assertNotIn("Just a moment", response.text[:500])
+
     def test_domain_insights_recorded_live(self):
         scraper = cloudscraper.create_scraper(
             solveDepth=2, max_403_retries=0, ai_optimize=True
