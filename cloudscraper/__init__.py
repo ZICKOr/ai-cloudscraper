@@ -399,6 +399,11 @@ class CloudScraperMixin(object):
         self.browser_max_escalations = kwargs.pop('browser_max_escalations', 1)
         self._escalation_attempts = 0
 
+        # Trust Builder fallback (warm_get) for managed challenges
+        self.trust_builder_fallback = kwargs.pop('trust_builder_fallback', False)
+        self.trust_builder_options = kwargs.pop('trust_builder_options', {}) or {}
+        self._trust_builder_attempts = 0
+
         # Clean up any remaining custom parameters that shouldn't go to Session
         custom_params = [
             'metrics_history_size', 'config_file', 'config_dict',
@@ -422,7 +427,8 @@ class CloudScraperMixin(object):
             # Browser escalation parameters
             'browser_escalation', 'browser_engine', 'browser_channel', 'browser_headless', 'browser_timeout',
             'browser_state_dir', 'browser_interactive', 'browser_clearance_ttl',
-            'browser_max_escalations', 'escalate_on_challenge'
+            'browser_max_escalations', 'escalate_on_challenge',
+            'trust_builder_fallback', 'trust_builder_options'
         ]
         for param in custom_params:
             kwargs.pop(param, None)
@@ -1085,6 +1091,11 @@ class CloudScraperMixin(object):
                 if escalated is not None:
                     return escalated
 
+            if self.trust_builder_fallback and detect_challenge(response) in ('managed', 'turnstile', 'jsd'):
+                warmed = self._trust_builder_escalate(method, url, response, *args, **kwargs)
+                if warmed is not None:
+                    return warmed
+
             # Reset solve depth counter if no challenge was detected
             if not getattr(response, 'is_redirect', False) and response.status_code not in [429, 503]:
                 self._solveDepthCnt = 0
@@ -1504,6 +1515,83 @@ class CloudScraperMixin(object):
         return self.request(method, url, *args, **retry_kwargs)
 
     # ------------------------------------------------------------------------------- #
+
+    def _trust_builder_escalate(self, method, url, response, *args, **kwargs):
+        """Use trust_builder.warm_get to pass a challenge and return its page."""
+        if self.trust_builder_fallback is False or self._trust_builder_attempts >= 1:
+            return None
+        challenge_kind = detect_challenge(response)
+        if challenge_kind == 'blocked':
+            if self.debug:
+                print('Trust Builder: hard block detected, not solvable in a browser')
+            return None
+
+        self._trust_builder_attempts += 1
+        try:
+            proxy = kwargs.get('proxies') or getattr(self, 'proxies', None)
+            if isinstance(proxy, dict):
+                proxy = proxy.get('https') or proxy.get('http')
+            options = {
+                'depth': 2,
+                'headless': True if self.browser_headless is None else bool(self.browser_headless),
+                'debug': self.debug,
+                'disguise': True,
+                'proxy': proxy,
+            }
+            options.update(self.trust_builder_options or {})
+            if self.debug:
+                print(f'Trust Builder: solving {challenge_kind} challenge on {urlparse(url).netloc}...')
+            try:
+                from .trust_builder import warm_get
+                warm = warm_get(url, **options)
+            except Exception as exc:
+                if self.debug:
+                    print(f'Trust Builder failed: {exc}')
+                return None
+
+            if getattr(warm, 'cookies', None):
+                self.cookies.update(warm.cookies)
+                if self.cookie_manager:
+                    try:
+                        self.cookie_manager.save_cookies(urlparse(url).netloc, warm.cookies)
+                    except Exception:
+                        pass
+            if getattr(warm, 'user_agent', None):
+                self.headers['User-Agent'] = warm.user_agent
+                bot = getattr(self, 'user_agent', None)
+                if bot is not None and hasattr(bot, 'user_agent'):
+                    try:
+                        bot.user_agent = warm.user_agent
+                    except Exception:
+                        pass
+
+            status = getattr(warm, 'status_code', 0) or 0
+            if status < 200 or status >= 300:
+                if self.debug:
+                    print(f'Trust Builder returned HTTP {status}')
+                return None
+
+            if method.upper() in ('GET', 'HEAD'):
+                synthetic = requests.Response()
+                synthetic.status_code = status
+                content = getattr(warm, 'text', '') or ''
+                synthetic._content = b'' if method.upper() == 'HEAD' else (
+                    content.encode('utf-8') if isinstance(content, str) else content
+                )
+                synthetic.url = getattr(warm, 'url', None) or url
+                synthetic.headers.update(getattr(warm, 'headers', None) or {})
+                synthetic.headers.setdefault('Content-Type', 'text/html; charset=utf-8')
+                synthetic.headers['X-CloudScraper-Source'] = 'trust_builder'
+                synthetic.encoding = 'utf-8'
+                if self.debug:
+                    print(f'Trust Builder: returning warmed page ({len(synthetic.content)} bytes)')
+                return synthetic
+
+            retry_kwargs = dict(kwargs)
+            retry_kwargs.pop('impersonate', None)
+            return self.request(method, url, *args, **retry_kwargs)
+        finally:
+            self._trust_builder_attempts -= 1
 
     def _is_challenge_response(self, response):
         """

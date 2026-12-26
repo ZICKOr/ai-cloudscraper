@@ -85,6 +85,56 @@ class TestWarmResponseAndSession(unittest.TestCase):
         self.assertEqual(resp.text, '<html>real</html>')
 
 
+    def test_trust_builder_fallback_returns_synthetic_response(self):
+        import requests
+        from unittest.mock import patch
+        from cloudscraper.trust_builder import WarmResponse
+        scraper = cloudscraper.create_scraper(
+            enable_stealth=False, min_request_interval=0,
+            trust_builder_fallback=True,
+        )
+        original = requests.Response()
+        original.status_code = 403
+        original._content = b'<html>Just a moment...</html>'
+        original.headers['cf-mitigated'] = 'challenge'
+        original.url = 'https://example.com/protected'
+        warm = WarmResponse(
+            200, '<html>real warmed page</html>', 'https://example.com/protected',
+            {'cf_clearance': 'warm-cookie'}, 'WarmUA/1.0',
+            {'content-type': 'text/html', 'x-warm': '1'},
+        )
+        try:
+            with patch('cloudscraper.trust_builder.warm_get', return_value=warm) as mocked:
+                result = scraper._trust_builder_escalate(
+                    'GET', 'https://example.com/protected', original
+                )
+            self.assertIsNotNone(result)
+            self.assertEqual(result.status_code, 200)
+            self.assertIn('real warmed page', result.text)
+            self.assertEqual(result.headers['X-CloudScraper-Source'], 'trust_builder')
+            self.assertEqual(scraper.cookies.get('cf_clearance'), 'warm-cookie')
+            self.assertEqual(scraper.headers['User-Agent'], 'WarmUA/1.0')
+            mocked.assert_called_once()
+        finally:
+            scraper.close()
+
+    def test_trust_builder_skips_hard_blocks(self):
+        import requests
+        scraper = cloudscraper.create_scraper(
+            enable_stealth=False, trust_builder_fallback=True,
+        )
+        blocked = requests.Response()
+        blocked.status_code = 403
+        blocked._content = b'Attention Required! | Cloudflare Error 1020'
+        blocked.headers['Server'] = 'cloudflare'
+        try:
+            self.assertIsNone(scraper._trust_builder_escalate(
+                'GET', 'https://example.com/', blocked
+            ))
+        finally:
+            scraper.close()
+
+
 class TestLocalRequest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

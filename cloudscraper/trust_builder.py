@@ -187,10 +187,72 @@ class WarmRequest:
             import nest_asyncio
             nest_asyncio.apply()
         return loop.run_until_complete(self._get_async(url, warm_first, depth, disguise, proxy, engine))
+    def _store_clearance(self, url: str, cookies: Dict[str, str], user_agent: str = '', engine: str = '', proxy: Any = None, headers: Optional[Dict[str, str]] = None, ttl: int = 1800) -> None:
+        if not cookies or 'cf_clearance' not in cookies:
+            return
+        try:
+            from .browser_solver import BrowserProfile, ClearanceStore, _domain_of, _proxy_key
+            store = ClearanceStore()
+            now = time.time()
+            profile = BrowserProfile(
+                domain=_domain_of(url),
+                cookies=dict(cookies),
+                user_agent=user_agent or '',
+                engine=engine,
+                headers=dict(headers or {}),
+                proxy=_proxy_key(proxy),
+                solved_at=now,
+                expires_at=now + ttl,
+                status_code=200,
+            )
+            store.put(profile, ttl)
+            if self.debug: print(f"WarmRequest: Cached clearance for {profile.domain} ({engine}).")
+        except Exception as exc:
+            if self.debug: print(f"WarmRequest: Clearance cache store failed: {exc}")
+
+    def _cached_clearance_response(self, url: str, proxy: Any = None) -> Optional['WarmResponse']:
+        try:
+            from .browser_solver import ClearanceStore, _domain_of, _proxy_key
+            store = ClearanceStore()
+            domain = _domain_of(url)
+            proxy_key = _proxy_key(proxy)
+            profile = store.get(domain, proxy_key)
+            if profile is None or profile.expired or 'cf_clearance' not in profile.cookies:
+                return None
+            import requests
+            headers = dict(profile.headers or {})
+            if profile.user_agent:
+                headers['User-Agent'] = profile.user_agent
+            headers['Cookie'] = profile.cookie_header()
+            proxies = None
+            if proxy:
+                if isinstance(proxy, str):
+                    proxies = {'http': proxy, 'https': proxy}
+                elif isinstance(proxy, dict):
+                    proxies = proxy
+            resp = requests.get(url, headers=headers, proxies=proxies, timeout=15)
+            text = resp.text or ''
+            lowered = text[:3000].lower()
+            if resp.status_code == 200 and 'just a moment' not in lowered and 'challenges.cloudflare.com' not in lowered:
+                cookies = dict(profile.cookies)
+                cookies.update(resp.cookies.get_dict())
+                if self.debug:
+                    print(f"WarmRequest: Reused cached clearance for {domain} ({profile.age:.0f}s old).")
+                return WarmResponse(200, text, resp.url, cookies, profile.user_agent, dict(resp.headers))
+            if self.debug:
+                print(f"WarmRequest: Cached clearance rejected (HTTP {resp.status_code}); refreshing.")
+            store.clear(domain, proxy_key)
+        except Exception as exc:
+            if self.debug: print(f"WarmRequest: Cached clearance check failed: {exc}")
+        return None
+
     async def _get_async(self, url: str, warm_first: bool, depth: int, disguise: bool = False, proxy: str = None, engine: Optional[str] = None) -> 'WarmResponse':
         domain = urlparse(url).netloc
         # Use instance proxy if parameter is None
         current_proxy = proxy or self.proxy
+        cached = await asyncio.to_thread(self._cached_clearance_response, url, current_proxy)
+        if cached is not None:
+            return cached
         chosen_engine = engine or self.engine
         if chosen_engine and chosen_engine != 'trust_builder':
             from .browser_engines import run_engine
@@ -214,12 +276,15 @@ class WarmRequest:
                 status = 403 if challenge else 200
             if self.debug:
                 print(f"WarmRequest: engine={result.engine} title={result.title!r} status={status} cookies={list(result.cookies)}")
+            if status == 200:
+                self._store_clearance(url, result.cookies, result.user_agent, result.engine, current_proxy, result.client_hints)
             return WarmResponse(
                 status_code=status,
                 text=result.text,
                 url=url,
                 cookies=result.cookies,
                 user_agent=result.user_agent,
+                headers=result.client_hints,
             )
         if disguise and HAS_PARKOUR:
             if self.debug: print(f"WarmRequest: Identity Masking (Disguise) enabled for {domain}")
@@ -446,11 +511,14 @@ class WarmRequest:
                     or 'Performing security verification' in content[:3000]
                 ):
                     status = 403
+                final_cookies = {c['name']: c['value'] for c in await context.cookies()}
+                if status == 200:
+                    self._store_clearance(url, final_cookies, ua_string, 'trust_builder', current_proxy)
                 return WarmResponse(
                     status_code=status,
                     text=content,
                     url=page.url,
-                    cookies={c['name']: c['value'] for c in await context.cookies()},
+                    cookies=final_cookies,
                     user_agent=ua_string
                 )
             finally:
