@@ -2,6 +2,7 @@ import random
 import logging
 import time
 from collections import defaultdict
+from urllib.parse import urlparse
 
 # ------------------------------------------------------------------------------- #
 
@@ -11,20 +12,26 @@ class ProxyManager:
     A class to manage and rotate proxies for CloudScraper
     """
 
-    def __init__(self, proxies=None, proxy_rotation_strategy='sequential', ban_time=300):
+    def __init__(self, proxies=None, proxy_rotation_strategy='sequential', ban_time=300,
+                 sticky_sessions=False, sticky_ttl=600):
         """
         Initialize the proxy manager
-        
+
         :param proxies: List of proxy URLs or dict mapping URL schemes to proxy URLs
         :param proxy_rotation_strategy: Strategy for rotating proxies ('sequential', 'random', or 'smart')
         :param ban_time: Time in seconds to ban a proxy after a failure (for 'smart' strategy)
+        :param sticky_sessions: Keep the same proxy per domain until sticky_ttl expires
+        :param sticky_ttl: Sticky session lifetime in seconds
         """
         self.proxies = []
         self.current_index = 0
         self.rotation_strategy = proxy_rotation_strategy
         self.ban_time = ban_time
+        self.sticky_sessions = sticky_sessions
+        self.sticky_ttl = sticky_ttl
+        self._sticky = {}
         self.banned_proxies = {}
-        self.proxy_stats = defaultdict(lambda: {'success': 0, 'failure': 0, 'last_used': 0})
+        self.proxy_stats = defaultdict(lambda: {'success': 0, 'failure': 0, 'last_used': 0, 'challenges': 0})
         
         # Process the provided proxies
         if proxies:
@@ -42,15 +49,27 @@ class ProxyManager:
 
     # ------------------------------------------------------------------------------- #
 
-    def get_proxy(self):
+    def get_proxy(self, url=None):
         """
         Get the next proxy according to the rotation strategy
-        
+
+        :param url: Optional target URL used for sticky sessions
         :return: A proxy URL or dict mapping URL schemes to proxy URLs
         """
         if not self.proxies:
             return None
-            
+
+        if self.sticky_sessions and url:
+            host = urlparse(url).netloc
+            entry = self._sticky.get(host)
+            now = time.time()
+            if entry and now < entry[1]:
+                proxy_url = entry[0]
+                banned_at = self.banned_proxies.get(proxy_url)
+                if banned_at is None or now - banned_at > self.ban_time:
+                    self.proxy_stats[proxy_url]['last_used'] = now
+                    return self._format_proxy(proxy_url)
+
         # Filter out banned proxies
         available_proxies = [p for p in self.proxies if p not in self.banned_proxies or 
                             time.time() - self.banned_proxies[p] > self.ban_time]
@@ -84,7 +103,9 @@ class ProxyManager:
             
         # Update last used time
         self.proxy_stats[proxy]['last_used'] = time.time()
-        
+        if self.sticky_sessions and url:
+            self._sticky[urlparse(url).netloc] = (proxy, time.time() + self.sticky_ttl)
+
         return self._format_proxy(proxy)
 
     # ------------------------------------------------------------------------------- #
@@ -137,6 +158,19 @@ class ProxyManager:
         if proxy_url:
             self.proxy_stats[proxy_url]['failure'] += 1
             self.banned_proxies[proxy_url] = time.time()
+            for host, (sticky_proxy, _expires) in list(self._sticky.items()):
+                if sticky_proxy == proxy_url:
+                    self._sticky.pop(host, None)
+
+    def report_challenge(self, proxy):
+        """Report a challenge/429/403 response against a proxy."""
+        if isinstance(proxy, dict):
+            proxy_url = proxy.get('https') or proxy.get('http')
+        else:
+            proxy_url = proxy
+        if proxy_url:
+            self.proxy_stats[proxy_url]['challenges'] += 1
+            self.report_failure(proxy_url)
 
     # ------------------------------------------------------------------------------- #
 
@@ -263,6 +297,7 @@ class ProxyManager:
                 'success_rate': success_rate,
                 'total_requests': total_requests,
                 'last_used': stats['last_used'],
+                'challenges': stats.get('challenges', 0),
                 'is_banned': is_banned,
                 'ban_time_left': ban_time_left,
                 'score': self._calculate_proxy_score(proxy)

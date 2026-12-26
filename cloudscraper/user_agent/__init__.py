@@ -9,6 +9,57 @@ from collections import OrderedDict
 
 # ------------------------------------------------------------------------------- #
 
+# Modern browser UA pool. The bundled historical JSON only reaches Chrome 76 /
+# Firefox 68, which Cloudflare flags immediately.
+_MODERN_AGENTS = {
+    ('desktop', 'windows', 'chrome'): [
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+    ],
+    ('desktop', 'windows', 'firefox'): [
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:144.0) Gecko/20100101 Firefox/144.0',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:155.0) Gecko/20100101 Firefox/155.0',
+    ],
+    ('desktop', 'darwin', 'chrome'): [
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36',
+    ],
+    ('desktop', 'darwin', 'firefox'): [
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:144.0) Gecko/20100101 Firefox/144.0',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:155.0) Gecko/20100101 Firefox/155.0',
+    ],
+    ('desktop', 'linux', 'chrome'): [
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36',
+    ],
+    ('desktop', 'linux', 'firefox'): [
+        'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+        'Mozilla/5.0 (X11; Linux x86_64; rv:144.0) Gecko/20100101 Firefox/144.0',
+        'Mozilla/5.0 (X11; Linux x86_64; rv:155.0) Gecko/20100101 Firefox/155.0',
+    ],
+    ('mobile', 'android', 'chrome'): [
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36',
+        'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36',
+        'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36',
+    ],
+    ('mobile', 'android', 'firefox'): [
+        'Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0',
+        'Mozilla/5.0 (Android 14; Mobile; rv:144.0) Gecko/144.0 Firefox/144.0',
+    ],
+    ('mobile', 'ios', 'chrome'): [
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/136.0.0.0 Mobile/15E148 Safari/604.1',
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/142.0.0.0 Mobile/15E148 Safari/604.1',
+    ],
+}
+
+
+# ------------------------------------------------------------------------------- #
+
 
 class User_Agent():
 
@@ -203,7 +254,14 @@ class User_Agent():
                 raise RuntimeError(f'Sorry "{self.browser}" browser is not valid, valid browsers are [{", ".join(self.browsers)}].')
 
             if not self.platform:
-                self.platform = random.SystemRandom().choice(self.platforms)
+                if self.desktop and not self.mobile:
+                    choices = ['linux', 'windows', 'darwin']
+                elif self.mobile and not self.desktop:
+                    choices = ['android', 'ios']
+                else:
+                    # Default to desktop; old mobile UAs are a bot signal.
+                    choices = ['linux', 'windows', 'darwin']
+                self.platform = random.SystemRandom().choice(choices)
 
             if self.platform not in self.platforms:
                 sys.tracebacklimit = 0
@@ -221,9 +279,14 @@ class User_Agent():
                 raise RuntimeError(f'Sorry "{self.browser}" browser was not found with a platform of "{self.platform}".')
 
             self.cipherSuite = user_agents['cipherSuite'][self.browser]
-            self.headers = user_agents['headers'][self.browser]
+            self.headers = OrderedDict(user_agents['headers'][self.browser])
 
-            self.headers['User-Agent'] = random.SystemRandom().choice(filteredAgents[self.browser])
+            device_type = 'desktop' if self.platform in ('linux', 'windows', 'darwin') else 'mobile'
+            modern = _MODERN_AGENTS.get((device_type, self.platform, self.browser))
+            if modern:
+                self.headers['User-Agent'] = random.SystemRandom().choice(modern)
+            else:
+                self.headers['User-Agent'] = random.SystemRandom().choice(filteredAgents[self.browser])
 
         if not kwargs.get('allow_brotli', False) and 'br' in self.headers['Accept-Encoding']:
             self.headers['Accept-Encoding'] = ','.join([

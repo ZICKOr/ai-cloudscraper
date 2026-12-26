@@ -76,25 +76,9 @@ class StealthMode:
         if self.human_like_delays and not skip_sleep:
             self._wait_like_human(url)
 
-        # Add screen size info
-        if self.simulate_viewport:
-            kwargs = self._add_screen_info(kwargs)
-
-        # Mix up headers
-        if self.randomize_headers:
-            kwargs = self._randomize_headers(kwargs)
-
-        # Make headers look like real browser
-        if self.browser_quirks:
-            kwargs = self._fix_header_order(kwargs)
-
-        # Add some behavioral stuff
-        if self.behavioral_patterns:
-            kwargs = self._add_behavior_headers(method, url, kwargs)
-
-        # Add enhanced stealth features
-        kwargs = self.simulate_mouse_movement(kwargs)
-        kwargs = self.add_fingerprint_resistance(kwargs)
+        # Do NOT invent X-* / Screen-* / Viewport-* headers: real browsers
+        # never send them and WAFs flag them. Fingerprint headers must come
+        # from a coherent TLS/browser profile (curl_cffi or a real browser).
 
         # Keep track of requests
         self.request_count += 1
@@ -370,21 +354,8 @@ class StealthMode:
         """
         headers = kwargs.get('headers', {})
 
-        # Simulate viewport focus
-        if random.random() < 0.3:
-            headers['X-Viewport-Focus'] = 'true'
-
-        # Simulate scroll position
-        if random.random() < 0.4:
-            scroll_y = random.randint(0, 2000)
-            headers['X-Scroll-Position'] = str(scroll_y)
-
-        # Simulate mouse position (relative to viewport)
-        if random.random() < 0.2:
-            mouse_x = random.randint(0, self.viewport_w)
-            mouse_y = random.randint(0, self.viewport_h)
-            headers['X-Mouse-Position'] = f'{mouse_x},{mouse_y}'
-
+        # Real browsers never send synthetic X-* simulation headers; adding
+        # them fingerprints the client as automation. Keep this a no-op.
         kwargs['headers'] = headers
         return kwargs
 
@@ -405,19 +376,8 @@ class StealthMode:
                         accept_parts[i] = part.split('q=')[0] + f'q={q_val:.1f}'
                 headers['Accept'] = ','.join(accept_parts)
 
-        # Add canvas fingerprint resistance
-        if random.random() < 0.1:
-            headers['X-Canvas-Fingerprint'] = 'blocked'
-
-        # Add WebGL fingerprint resistance
-        if random.random() < 0.1:
-            headers['X-WebGL-Fingerprint'] = 'masked'
-
-        # Randomize connection type
-        connection_types = ['wifi', 'cellular', 'ethernet', 'unknown']
-        if random.random() < 0.2:
-            headers['X-Connection-Type'] = random.choice(connection_types)
-
+        # Do not add synthetic X-* fingerprint/connection headers; they are a
+        # clear automation tell. Header randomization stays harmless (Accept).
         kwargs['headers'] = headers
         return kwargs
 

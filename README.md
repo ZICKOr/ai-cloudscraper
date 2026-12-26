@@ -23,6 +23,42 @@ A powerful, actively maintained Python library to bypass Cloudflare's anti-bot p
 *   ✅ **Actively Maintained**: Weekly updates to stay ahead of Cloudflare (2026 Ready).
 *   ✅ **AI Powered**: Uses Google Gemini to visually solve complex CAPTCHAs.
 
+## ⚡ **TLS Fingerprint Transport (`curl_cffi`) + `mode="auto"`**
+
+Install the optional transport extra to send a real browser TLS/HTTP2 fingerprint and keep `User-Agent`, `sec-ch-ua` and cookies aligned:
+
+```bash
+pip install "ai-cloudscraper[transport]"
+```
+
+```python
+import cloudscraper
+
+# One-line strongest default: curl_cffi TLS + browser escalation + warm_get fallback
+scraper = cloudscraper.create_scraper(mode="auto")
+response = scraper.get("https://nowsecure.nl/")
+print(response.status_code, len(response.content))  # 200, 180009 (verified)
+```
+
+What changed under the hood:
+
+- `transport="auto"` uses `curl_cffi` when installed, otherwise `requests`. Force with `transport="curl_cffi"` or `transport="requests"`.
+- Browser profiles are auto-mapped to the nearest working `curl_cffi` impersonation profile (`chrome150`, `firefox144`, ...).
+- Cookies and clearances are cached per UA/TLS fingerprint, so a stale `cf_clearance` from another profile is never replayed.
+- `rotating_proxies` supports sticky per-host sessions:
+
+```python
+scraper = cloudscraper.create_scraper(
+    rotating_proxies=["http://user:pass@proxy1:port", "http://user:pass@proxy2:port"],
+    proxy_options={"sticky_sessions": True, "sticky_ttl": 600},
+)
+```
+
+- Modern Chrome/Firefox UAs replace the bundled 2016-era UA list, and synthetic `X-*`/`Screen-*` automation headers were removed.
+- Benchmark strategies with `python benchmarks/benchmark_antibot.py URL...`.
+
+> This is still not a magic 403 button: managed challenges, Turnstile and hard IP/ASN blocks need a residential proxy and/or a real browser (`browser_escalation=True`, `warm_get`). Measure results honestly.
+
 ## 🧠 **NEW: Browser Escalation** - Managed Challenges & Turnstile
 
 Since 2024 Cloudflare's managed challenge and Turnstile modes cannot be answered from Python at all: the browser must return a payload derived from the DOM, canvas/WebGL and the TLS stack, after which Cloudflare issues a `cf_clearance` cookie **bound to the client IP, User-Agent and fingerprint**.

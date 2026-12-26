@@ -208,6 +208,7 @@ class BrowserProfile:
     engine: str = ""
     headers: dict[str, str] = field(default_factory=dict)
     proxy: str | None = None
+    impersonate: str = ""
     viewport: tuple[int, int] | None = None
     solved_at: float = field(default_factory=time.time)
     expires_at: float | None = None
@@ -249,6 +250,24 @@ class BrowserProfile:
                 for name, value in self.cookies.items():
                     session.cookies.set(name, value)
 
+        pinned = {}
+        if self.user_agent:
+            pinned["User-Agent"] = self.user_agent
+        pinned.update(self.headers)
+        if pinned:
+            try:
+                session._profile_headers = pinned
+            except Exception:
+                pass
+
+        if self.impersonate:
+            try:
+                session.impersonate = self.impersonate
+                if hasattr(session, "_curl_transport"):
+                    session._curl_transport = None
+            except Exception:
+                pass
+
         if set_proxy and self.proxy:
             session.proxies = {"http": self.proxy, "https": self.proxy}
 
@@ -276,6 +295,7 @@ class BrowserProfile:
             engine=data.get("engine", "") or "",
             headers=data.get("headers", {}) or {},
             proxy=data.get("proxy"),
+            impersonate=data.get("impersonate", "") or "",
             viewport=tuple(viewport) if viewport else None,
             solved_at=float(data.get("solved_at", time.time())),
             expires_at=data.get("expires_at"),
@@ -472,6 +492,7 @@ class BrowserSolver:
                 "browser_timeout, or browser_headless=False under Xvfb to solve it by hand."
             )
 
+        from .transports import resolve_impersonate
         profile = BrowserProfile(
             domain=domain,
             cookies=result.cookies,
@@ -479,6 +500,7 @@ class BrowserSolver:
             engine=engine,
             headers=dict(result.client_hints),
             proxy=proxy_key,
+            impersonate=resolve_impersonate(result.user_agent, engine),
             viewport=result.viewport,
             solved_at=time.time(),
             expires_at=time.time() + self.clearance_ttl,

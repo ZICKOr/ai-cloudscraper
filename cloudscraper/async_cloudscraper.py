@@ -64,7 +64,9 @@ class AsyncCloudScraper:
         self.proxy_manager = ProxyManager(
             proxies=rotating_proxies,
             proxy_rotation_strategy=proxy_options.get('rotation_strategy', 'sequential'),
-            ban_time=proxy_options.get('ban_time', 300)
+            ban_time=proxy_options.get('ban_time', 300),
+            sticky_sessions=proxy_options.get('sticky_sessions', False),
+            sticky_ttl=proxy_options.get('sticky_ttl', 600),
         )
         
         # Stealth mode
@@ -177,7 +179,7 @@ class AsyncCloudScraper:
 
             # Handle proxy rotation
             if not kwargs.get('proxy') and self.proxy_manager.proxies:
-                proxy_dict = self.proxy_manager.get_proxy()
+                proxy_dict = self.proxy_manager.get_proxy(url)
                 if proxy_dict:
                     # aiohttp expects proxy as a string
                     kwargs['proxy'] = proxy_dict.get('https') or proxy_dict.get('http')

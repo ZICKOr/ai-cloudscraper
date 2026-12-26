@@ -8,10 +8,13 @@ from cloudscraper.domain_insights import DomainInsights
 
 
 class _Handler(BaseHTTPRequestHandler):
+    last_headers = {}
+
     def log_message(self, fmt, *args):
         pass
 
     def do_GET(self):
+        type(self).last_headers = dict(self.headers)
         body = b"hello from local server"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -135,6 +138,87 @@ class TestWarmResponseAndSession(unittest.TestCase):
             scraper.close()
 
 
+class TestTransportsAndProxy(unittest.TestCase):
+    def test_resolve_impersonate_matches_browser(self):
+        from cloudscraper.transports import resolve_impersonate, curl_cffi_available
+        self.assertTrue(resolve_impersonate(
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'
+        ).startswith('chrome'))
+        self.assertTrue(resolve_impersonate(
+            'Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0'
+        ).startswith('firefox'))
+        if curl_cffi_available():
+            self.assertEqual(resolve_impersonate('', '', 'chrome120'), 'chrome120')
+
+    def test_proxy_sticky_and_challenge_report(self):
+        from cloudscraper.proxy_manager import ProxyManager
+        pm = ProxyManager(
+            ['http://p1:8080', 'http://p2:8080'],
+            proxy_rotation_strategy='sequential',
+            sticky_sessions=True,
+            sticky_ttl=600,
+        )
+        first = pm.get_proxy('https://example.com/a')
+        second = pm.get_proxy('https://example.com/b')
+        self.assertEqual(first, second)
+        other = pm.get_proxy('https://other.com/')
+        self.assertNotEqual(first, other)
+        pm.report_challenge(first)
+        self.assertEqual(pm.proxy_stats[first['https']]['challenges'], 1)
+        self.assertGreater(pm.get_proxy_health_report()['banned_proxies'], 0)
+
+    def test_browser_profile_impersonate_roundtrip(self):
+        from cloudscraper.browser_solver import BrowserProfile
+        profile = BrowserProfile(
+            domain='example.com', cookies={'cf_clearance': 'x'},
+            user_agent='UA', impersonate='chrome120',
+        )
+        clone = BrowserProfile.from_dict(profile.to_dict())
+        self.assertEqual(clone.impersonate, 'chrome120')
+        class Session:
+            headers = {}
+            cookies = {}
+            proxies = {}
+        sess = Session()
+        clone.apply_to(sess)
+        self.assertEqual(sess.impersonate, 'chrome120')
+
+    def test_cookie_manager_binds_fingerprint(self):
+        import tempfile
+        from cloudscraper.cookie_manager import CookieManager
+        with tempfile.TemporaryDirectory() as tmp:
+            cm = CookieManager(tmp)
+            self.assertTrue(cm.save_cookies(
+                'example.com', {'cf_clearance': 'abc'}, fingerprint='ua1|chrome150'
+            ))
+            self.assertEqual(
+                cm.load_cookies('example.com', fingerprint='ua1|chrome150'),
+                {'cf_clearance': 'abc'},
+            )
+            self.assertIsNone(
+                cm.load_cookies('example.com', fingerprint='ua2|firefox144')
+            )
+
+    def test_modern_user_agent(self):
+        s = cloudscraper.create_scraper(enable_stealth=False)
+        try:
+            ua = s.headers['User-Agent']
+            self.assertRegex(ua, r'(Chrome|Firefox)/(1[1-9]\d|[2-9]\d\d)')
+            self.assertNotIn('SamsungBrowser', ua)
+        finally:
+            s.close()
+
+    def test_mode_auto_defaults(self):
+        s = cloudscraper.create_scraper(mode='auto', enable_stealth=False)
+        try:
+            self.assertEqual(s.transport, 'auto')
+            self.assertTrue(s.browser_escalation)
+            self.assertTrue(s.trust_builder_fallback)
+            self.assertTrue(s.ai_optimize)
+        finally:
+            s.close()
+
+
 class TestLocalRequest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -163,6 +247,48 @@ class TestLocalRequest(unittest.TestCase):
             insights = scraper.get_domain_insights(f"127.0.0.1:{self.port}")
             self.assertEqual(insights["total_requests"], 1)
             self.assertEqual(insights["success_rate"], 1.0)
+        finally:
+            scraper.close()
+
+    def test_stealth_does_not_leak_synthetic_headers(self):
+        scraper = cloudscraper.create_scraper(
+            enable_stealth=True, min_request_interval=0,
+            rotate_tls_ciphers=False, transport='requests',
+        )
+        try:
+            response = scraper.get(self.url, timeout=10)
+            self.assertEqual(response.status_code, 200)
+            headers = {k.lower() for k in _Handler.last_headers}
+            for bad in ('x-canvas-fingerprint', 'x-webgl-fingerprint', 'x-viewport-focus',
+                        'x-scroll-position', 'x-mouse-position', 'screen-width',
+                        'viewport-width', 'timezone-offset', 'device-pixel-ratio'):
+                self.assertNotIn(bad, headers)
+        finally:
+            scraper.close()
+
+    def test_curl_cffi_transport_local(self):
+        from cloudscraper.transports import curl_cffi_available
+        if not curl_cffi_available():
+            self.skipTest('curl_cffi not installed')
+        scraper = cloudscraper.create_scraper(
+            transport='curl_cffi', enable_stealth=False,
+            min_request_interval=0, rotate_tls_ciphers=False,
+        )
+        try:
+            response = scraper.get(self.url, timeout=10)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.text, 'hello from local server')
+        finally:
+            scraper.close()
+
+    def test_requests_transport_local(self):
+        scraper = cloudscraper.create_scraper(
+            transport='requests', enable_stealth=False,
+            min_request_interval=0, rotate_tls_ciphers=False,
+        )
+        try:
+            response = scraper.get(self.url, timeout=10)
+            self.assertEqual(response.status_code, 200)
         finally:
             scraper.close()
 

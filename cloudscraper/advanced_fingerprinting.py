@@ -992,7 +992,6 @@ class AdvancedFingerprinter:
         headers['Hardware-Concurrency'] = str(device['hardware']['concurrency'])
         
         # Add fingerprint hashes
-        headers['X-Canvas-FP'] = fingerprint['canvas']['hash'][:16]
-        headers['X-WebGL-FP'] = fingerprint['webgl']['hash']
+        # Synthetic X-* headers are an automation tell; keep fingerprints internal.
         
         return headers

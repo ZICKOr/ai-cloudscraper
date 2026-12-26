@@ -194,6 +194,7 @@ class WarmRequest:
             from .browser_solver import BrowserProfile, ClearanceStore, _domain_of, _proxy_key
             store = ClearanceStore()
             now = time.time()
+            from .transports import resolve_impersonate
             profile = BrowserProfile(
                 domain=_domain_of(url),
                 cookies=dict(cookies),
@@ -201,6 +202,7 @@ class WarmRequest:
                 engine=engine,
                 headers=dict(headers or {}),
                 proxy=_proxy_key(proxy),
+                impersonate=resolve_impersonate(user_agent or '', engine),
                 solved_at=now,
                 expires_at=now + ttl,
                 status_code=200,
@@ -219,7 +221,6 @@ class WarmRequest:
             profile = store.get(domain, proxy_key)
             if profile is None or profile.expired or 'cf_clearance' not in profile.cookies:
                 return None
-            import requests
             headers = dict(profile.headers or {})
             if profile.user_agent:
                 headers['User-Agent'] = profile.user_agent
@@ -230,7 +231,21 @@ class WarmRequest:
                     proxies = {'http': proxy, 'https': proxy}
                 elif isinstance(proxy, dict):
                     proxies = proxy
-            resp = requests.get(url, headers=headers, proxies=proxies, timeout=15)
+
+            from .transports import CurlCffiTransport, curl_cffi_available
+            if curl_cffi_available():
+                # Replay with the same TLS/browser fingerprint that solved it.
+                from .transports import resolve_impersonate
+                transport = CurlCffiTransport(
+                    profile.impersonate or resolve_impersonate(profile.user_agent, profile.engine)
+                )
+                try:
+                    resp = transport.request('GET', url, headers=headers, proxies=proxies, timeout=15)
+                finally:
+                    transport.close()
+            else:
+                import requests
+                resp = requests.get(url, headers=headers, proxies=proxies, timeout=15)
             text = resp.text or ''
             lowered = text[:3000].lower()
             if resp.status_code == 200 and 'just a moment' not in lowered and 'challenges.cloudflare.com' not in lowered:

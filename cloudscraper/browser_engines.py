@@ -432,6 +432,16 @@ def snapshot(context, page, engine: str, url: str, max_cookies: int = 60, status
 # --------------------------------------------------------------------------- #
 
 
+def _resolve_headless(headless: bool | None) -> bool:
+    """Avoid launching a visible window on headless Linux servers."""
+    if headless is not None:
+        return bool(headless)
+    import os
+    if sys.platform.startswith("linux"):
+        return not bool(os.environ.get("DISPLAY"))
+    return False
+
+
 def run_engine(
     engine: str,
     url: str,
@@ -491,7 +501,7 @@ def _run_patchright(url, headless, proxy, timeout, humanize, warm_navigation, ch
     from patchright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
-        launch_args: dict[str, Any] = {"headless": False if headless is None else bool(headless)}
+        launch_args: dict[str, Any] = {"headless": _resolve_headless(headless)}
         if proxy:
             launch_args["proxy"] = proxy
 
@@ -529,7 +539,7 @@ def _run_playwright(url, headless, proxy, timeout, humanize, warm_navigation, ch
     with sync_playwright() as pw:
         # Headless Chromium is reliably detected by managed challenges; a real
         # window is the difference between pass and fail. Use Xvfb on servers.
-        launch_args: dict[str, Any] = {"headless": False if headless is None else bool(headless)}
+        launch_args: dict[str, Any] = {"headless": _resolve_headless(headless)}
         if proxy:
             launch_args["proxy"] = proxy
         if channel:

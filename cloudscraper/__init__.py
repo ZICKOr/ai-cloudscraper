@@ -186,6 +186,14 @@ class CloudScraperMixin(object):
     def __init__(self, *args, **kwargs):
         self.debug = kwargs.pop('debug', False)
 
+        mode = kwargs.pop('mode', None)
+        if mode == 'auto':
+            kwargs.setdefault('transport', 'auto')
+            kwargs.setdefault('browser_escalation', True)
+            kwargs.setdefault('trust_builder_fallback', True)
+            kwargs.setdefault('ai_optimize', True)
+            kwargs.setdefault('enable_stealth', True)
+
         # Cloudflare challenge handling options
         self.disableCloudflareV1 = kwargs.pop('disableCloudflareV1', False)
         self.disableCloudflareV2 = kwargs.pop('disableCloudflareV2', True)  # Disabled by default - requires solver
@@ -353,7 +361,9 @@ class CloudScraperMixin(object):
         self.proxy_manager = ProxyManager(
             proxies=kwargs.pop('rotating_proxies', None),
             proxy_rotation_strategy=proxy_options.get('rotation_strategy', 'sequential'),
-            ban_time=proxy_options.get('ban_time', 300)
+            ban_time=proxy_options.get('ban_time', 300),
+            sticky_sessions=proxy_options.get('sticky_sessions', False),
+            sticky_ttl=proxy_options.get('sticky_ttl', 600),
         )
 
         # Stealth mode - now as a proper class with attributes
@@ -428,12 +438,13 @@ class CloudScraperMixin(object):
             'browser_escalation', 'browser_engine', 'browser_channel', 'browser_headless', 'browser_timeout',
             'browser_state_dir', 'browser_interactive', 'browser_clearance_ttl',
             'browser_max_escalations', 'escalate_on_challenge',
-            'trust_builder_fallback', 'trust_builder_options'
+            'trust_builder_fallback', 'trust_builder_options', 'mode', 'transport'
         ]
         for param in custom_params:
             kwargs.pop(param, None)
 
-        # Default to stable fingerprint for curl_cffi if not specified
+        # TLS transport / impersonation
+        transport_option = kwargs.pop('transport', 'auto')
         impersonate_fingerprint = kwargs.pop('impersonate', None)
 
         # Initialize the session
@@ -442,9 +453,10 @@ class CloudScraperMixin(object):
 
         super(CloudScraperMixin, self).__init__(*args, **kwargs)
 
-        if HAS_CURL_CFFI:
-             # Set fingerprint (default to chrome120 if not provided, to fix ios17_0 issues)
-             self.impersonate = impersonate_fingerprint or 'chrome120'
+        self.transport = transport_option
+        self.impersonate = impersonate_fingerprint or getattr(self, 'impersonate', '') or ''
+        self._curl_transport = None
+        self._transport_impersonate = None
 
         # Ensure cookies attribute exists (fix for curl_cffi/TLS-Chameleon compat)
         if not hasattr(self, 'cookies'):
@@ -620,7 +632,14 @@ class CloudScraperMixin(object):
         self.hybrid_engine = None
         self.browser_solver = None
         self.performance_monitor = None
-        
+
+        if getattr(self, '_curl_transport', None) is not None:
+            try:
+                self._curl_transport.close()
+            except Exception:
+                pass
+            self._curl_transport = None
+
         # Close the actual requests.Session
         super(CloudScraperMixin, self).close()
 
@@ -635,7 +654,103 @@ class CloudScraperMixin(object):
     # Allow replacing actual web request call via subclassing
     # ------------------------------------------------------------------------------- #
 
+    def _cookie_fingerprint(self):
+        from .transports import resolve_impersonate
+        ua = self.headers.get('User-Agent', '') if hasattr(self, 'headers') else ''
+        imp = self.impersonate or getattr(self, '_transport_impersonate', None) or resolve_impersonate(ua)
+        return f"{ua}|{imp}"
+
+    def _use_curl_transport(self):
+        from .transports import curl_cffi_available
+        transport = getattr(self, 'transport', 'auto')
+        if transport == 'requests':
+            return False
+        if curl_cffi_available():
+            return True
+        if transport == 'curl_cffi':
+            raise RuntimeError(
+                "transport='curl_cffi' requested but curl_cffi is not installed. "
+                "Install it with: pip install curl-cffi"
+            )
+        return False
+
+    def _get_curl_transport(self):
+        from .transports import CurlCffiTransport, resolve_impersonate
+        ua = self.headers.get('User-Agent', '') if hasattr(self, 'headers') else ''
+        impersonate = self.impersonate or resolve_impersonate(ua)
+        if self._curl_transport is None or self._transport_impersonate != impersonate:
+            self._curl_transport = CurlCffiTransport(impersonate)
+            self._transport_impersonate = impersonate
+        return self._curl_transport
+
+    _CURL_OWNED_HEADERS = frozenset({
+        'user-agent', 'accept', 'accept-language', 'accept-encoding',
+        'connection', 'upgrade', 'http2-settings', 'cache-control',
+        'upgrade-insecure-requests', 'sec-fetch-site', 'sec-fetch-mode',
+        'sec-fetch-user', 'sec-fetch-dest', 'sec-ch-ua',
+        'sec-ch-ua-mobile', 'sec-ch-ua-platform',
+    })
+
+    def _perform_curl_request(self, method, url, **kwargs):
+        kwargs = dict(kwargs)
+        # Let curl_cffi supply browser headers matching its TLS profile. Sending
+        # a Windows UA next to macOS sec-ch-ua is an instant Cloudflare flag.
+        headers = {
+            key: value for key, value in self.headers.items()
+            if key.lower() not in self._CURL_OWNED_HEADERS
+        }
+        profile_headers = getattr(self, '_profile_headers', None) or {}
+        if profile_headers:
+            headers.update(profile_headers)
+        explicit_headers = kwargs.pop('headers', None) or {}
+        explicit_ua = None
+        for key, value in explicit_headers.items():
+            if key.lower() == 'user-agent':
+                explicit_ua = value
+        headers.update(explicit_headers)
+        kwargs['headers'] = headers
+
+        cookies = {}
+        try:
+            cookies.update(self.cookies.get_dict())
+        except Exception:
+            try:
+                cookies.update(dict(self.cookies))
+            except Exception:
+                pass
+        request_cookies = kwargs.pop('cookies', None)
+        if request_cookies:
+            try:
+                cookies.update(request_cookies.get_dict())
+            except Exception:
+                try:
+                    cookies.update(dict(request_cookies))
+                except Exception:
+                    pass
+        if cookies:
+            kwargs['cookies'] = cookies
+
+        impersonate = kwargs.pop('impersonate', None)
+        if not impersonate and explicit_ua and not profile_headers:
+            from .transports import resolve_impersonate
+            impersonate = resolve_impersonate(explicit_ua)
+        transport = self._get_curl_transport()
+        if impersonate:
+            transport.set_impersonate(impersonate)
+            self._transport_impersonate = impersonate
+        response = transport.request(method, url, **kwargs)
+
+        try:
+            new_cookies = response.cookies.get_dict()
+            for name, value in new_cookies.items():
+                self.cookies.set(name, value)
+        except Exception:
+            pass
+        return response
+
     def perform_request(self, method, url, *args, **kwargs):
+        if not args and self._use_curl_transport():
+            return self._perform_curl_request(method, url, **kwargs)
         return super(CloudScraperMixin, self).request(method, url, *args, **kwargs)
 
     # ------------------------------------------------------------------------------- #
@@ -778,24 +893,14 @@ class CloudScraperMixin(object):
                     print(f'Adaptive timing delay: {optimal_delay:.2f}s')
                 self.timing_orchestrator.execute_delay(optimal_delay, urlparse(url).netloc)
 
-        # Enhanced fingerprint spoofing
+        # Enhanced fingerprint spoofing. Generate for internal consistency, but
+        # never leak synthetic X-* headers to the origin: real browsers do not
+        # send them and Cloudflare/WAFs flag them as automation.
         if self.spoofing_coordinator:
             fingerprints = self.spoofing_coordinator.generate_coordinated_fingerprints(
                 urlparse(url).netloc
             )
-            # Add fingerprint data to headers if needed
-            if 'headers' not in kwargs:
-                kwargs['headers'] = {}
-            
-            # Add canvas fingerprint headers
-            canvas_fp = fingerprints.get('canvas', {})
-            if canvas_fp:
-                kwargs['headers']['X-Canvas-Fingerprint'] = canvas_fp.get('hash', '')
-            
-            # Add WebGL fingerprint headers  
-            webgl_fp = fingerprints.get('webgl', {})
-            if webgl_fp:
-                kwargs['headers']['X-WebGL-Fingerprint'] = webgl_fp.get('hash', '')
+            self._last_client_fingerprint = fingerprints
 
         # Check circuit breaker before making request
         if self.circuit_breaker:
@@ -812,7 +917,7 @@ class CloudScraperMixin(object):
         # Load saved cookies if available
         if self.cookie_manager:
             domain = urlparse(url).netloc
-            saved_cookies = self.cookie_manager.load_cookies(domain)
+            saved_cookies = self.cookie_manager.load_cookies(domain, self._cookie_fingerprint())
             if saved_cookies:
                 self.cookies.update(saved_cookies)
                 if self.debug:
@@ -824,7 +929,7 @@ class CloudScraperMixin(object):
 
         # Handle proxy rotation if no specific proxies are provided
         if not kwargs.get('proxies') and hasattr(self, 'proxy_manager') and self.proxy_manager.proxies:
-            kwargs['proxies'] = self.proxy_manager.get_proxy()
+            kwargs['proxies'] = self.proxy_manager.get_proxy(url)
         elif kwargs.get('proxies') and kwargs.get('proxies') != getattr(self, 'proxies', None):
             if hasattr(self, 'proxies'):
                 self.proxies = kwargs.get('proxies')
@@ -872,9 +977,12 @@ class CloudScraperMixin(object):
                         if self.debug:
                             print(f"Domain insight update failed: {e}")
 
-                # Report successful proxy use if applicable
+                # Report proxy outcome (challenge counts as failure)
                 if kwargs.get('proxies') and hasattr(self, 'proxy_manager'):
-                    self.proxy_manager.report_success(kwargs['proxies'])
+                    if detect_challenge(response) is not None:
+                        self.proxy_manager.report_challenge(kwargs['proxies'])
+                    else:
+                        self.proxy_manager.report_success(kwargs['proxies'])
 
             except (requests.exceptions.ProxyError, requests.exceptions.ConnectionError) as e:
                 # Report failed proxy use if applicable
@@ -1498,7 +1606,7 @@ class CloudScraperMixin(object):
         profile.apply_to(self)
 
         if self.cookie_manager:
-            self.cookie_manager.save_cookies(domain, profile.cookies)
+            self.cookie_manager.save_cookies(domain, profile.cookies, fingerprint=self._cookie_fingerprint())
 
         if self.debug:
             print(
@@ -1549,19 +1657,26 @@ class CloudScraperMixin(object):
                     print(f'Trust Builder failed: {exc}')
                 return None
 
-            if getattr(warm, 'cookies', None):
-                self.cookies.update(warm.cookies)
-                if self.cookie_manager:
-                    try:
-                        self.cookie_manager.save_cookies(urlparse(url).netloc, warm.cookies)
-                    except Exception:
-                        pass
             if getattr(warm, 'user_agent', None):
                 self.headers['User-Agent'] = warm.user_agent
+                from .transports import resolve_impersonate
+                self.impersonate = resolve_impersonate(warm.user_agent)
+                self._curl_transport = None
+                self._transport_impersonate = None
                 bot = getattr(self, 'user_agent', None)
                 if bot is not None and hasattr(bot, 'user_agent'):
                     try:
                         bot.user_agent = warm.user_agent
+                    except Exception:
+                        pass
+            if getattr(warm, 'cookies', None):
+                self.cookies.update(warm.cookies)
+                if self.cookie_manager:
+                    try:
+                        self.cookie_manager.save_cookies(
+                            urlparse(url).netloc, warm.cookies,
+                            fingerprint=self._cookie_fingerprint(),
+                        )
                     except Exception:
                         pass
 
