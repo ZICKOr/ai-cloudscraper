@@ -1666,6 +1666,20 @@ class CloudScraperMixin(object):
         
         return content_length
     
+    def warm_get(self, url, **kwargs):
+        """Solve a hard challenge with Trust Builder and sync its state here.
+
+        Returns the WarmResponse. Clearance cookies and User-Agent are copied
+        into this session so follow-up requests reuse them.
+        """
+        from .trust_builder import warm_get as _warm_get
+        response = _warm_get(url, **kwargs)
+        if getattr(response, 'cookies', None):
+            self.cookies.update(response.cookies)
+        if getattr(response, 'user_agent', None):
+            self.headers['User-Agent'] = response.user_agent
+        return response
+
     def get_domain_insights(self, domain):
         """Get local per-domain request insights (ai_optimize must be enabled)."""
         if self.ai_client:

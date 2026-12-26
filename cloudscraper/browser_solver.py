@@ -452,16 +452,24 @@ class BrowserSolver:
             timeout=timeout,
         )
 
-        if "cf_clearance" not in result.cookies:
+        title_lower = (result.title or "").lower()
+        still_challenge = title_lower in (
+            "just a moment...", "just a moment", "checking your browser",
+            "attention required! | cloudflare", "one more step",
+        ) or any(marker in title_lower for marker in (
+            "just a moment", "checking your browser", "verifying you are human",
+            "security check", "verification required",
+        ))
+        if "cf_clearance" not in result.cookies or still_challenge:
             # Silence is the worst failure mode: report what the browser saw so
             # the caller can tell "engine detected" from "needs more time".
             seen = ", ".join(result.diagnostics.get("cookies") or ["no cookies"]) if result.diagnostics else "unknown"
             raise BrowserEscalationError(
-                f"{engine} could not obtain cf_clearance for {domain} within {timeout:.0f}s. "
-                f"Page title: {result.title or 'unknown'!r}. Cookies: {seen}. "
-                f"CF frames: {result.diagnostics.get('cf_frames') or 'none'}. "
+                f"{engine} could not pass the challenge on {domain} within {timeout:.0f}s "
+                f"(title={result.title or 'unknown'!r}, clearance={'yes' if 'cf_clearance' in result.cookies else 'no'}). "
+                f"Cookies: {seen}. CF frames: {result.diagnostics.get('cf_frames') or 'none'}. "
                 "Try browser_engine='camoufox', a residential proxy, a larger "
-                "browser_timeout, or browser_interactive=True to solve it by hand."
+                "browser_timeout, or browser_headless=False under Xvfb to solve it by hand."
             )
 
         profile = BrowserProfile(

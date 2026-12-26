@@ -166,14 +166,15 @@ class TrustBuilder:
         return res.cookies
 class WarmRequest:
     """Makes requests through a fully warmed browser session."""
-    def __init__(self, headless: bool = True, debug: bool = False, proxy: str = None):
+    def __init__(self, headless: bool = True, debug: bool = False, proxy: str = None, engine: Optional[str] = None):
         self.headless = headless
         self.debug = debug
         self.proxy = proxy
+        self.engine = engine
         self._warmth_level = 0
-        if not HAS_PLAYWRIGHT:
+        if engine is None and not HAS_PLAYWRIGHT:
             raise RuntimeError("Playwright required.")
-    def get(self, url: str, warm_first: bool = True, depth: int = 3, disguise: bool = False, proxy: str = None) -> 'WarmResponse':
+    def get(self, url: str, warm_first: bool = True, depth: int = 3, disguise: bool = False, proxy: str = None, engine: Optional[str] = None) -> 'WarmResponse':
         try:
             loop = asyncio.get_event_loop()
         except RuntimeError:
@@ -185,11 +186,41 @@ class WarmRequest:
         if loop.is_running():
             import nest_asyncio
             nest_asyncio.apply()
-        return loop.run_until_complete(self._get_async(url, warm_first, depth, disguise, proxy))
-    async def _get_async(self, url: str, warm_first: bool, depth: int, disguise: bool = False, proxy: str = None) -> 'WarmResponse':
+        return loop.run_until_complete(self._get_async(url, warm_first, depth, disguise, proxy, engine))
+    async def _get_async(self, url: str, warm_first: bool, depth: int, disguise: bool = False, proxy: str = None, engine: Optional[str] = None) -> 'WarmResponse':
         domain = urlparse(url).netloc
         # Use instance proxy if parameter is None
         current_proxy = proxy or self.proxy
+        chosen_engine = engine or self.engine
+        if chosen_engine and chosen_engine != 'trust_builder':
+            from .browser_engines import run_engine
+            result = await asyncio.to_thread(
+                run_engine,
+                engine=chosen_engine,
+                url=url,
+                headless=self.headless,
+                proxy=current_proxy,
+                timeout=45.0,
+                humanize=True,
+                warm_navigation=warm_first,
+            )
+            title = (result.title or '').lower()
+            challenge = any(m in title for m in (
+                'just a moment', 'checking your browser', 'verifying you are human',
+                'attention required', 'security check', 'verification',
+            ))
+            status = result.status_code
+            if not status or challenge:
+                status = 403 if challenge else 200
+            if self.debug:
+                print(f"WarmRequest: engine={result.engine} title={result.title!r} status={status} cookies={list(result.cookies)}")
+            return WarmResponse(
+                status_code=status,
+                text=result.text,
+                url=url,
+                cookies=result.cookies,
+                user_agent=result.user_agent,
+            )
         if disguise and HAS_PARKOUR:
             if self.debug: print(f"WarmRequest: Identity Masking (Disguise) enabled for {domain}")
             # ParkourBot (v3.1) doesn't take 'proxy' in __init__, so we use environment variables
@@ -264,7 +295,13 @@ class WarmRequest:
                 ]
             }
             if current_proxy:
-                launch_kwargs["proxy"] = {"server": current_proxy}
+                try:
+                    from .browser_engines import parse_proxy
+                    parsed_proxy = parse_proxy(current_proxy)
+                    if parsed_proxy:
+                        launch_kwargs["proxy"] = parsed_proxy
+                except Exception:
+                    launch_kwargs["proxy"] = {"server": current_proxy}
             # Prefer full Chromium new headless mode when available.
             try:
                 browser = await p.chromium.launch(channel='chromium', **launch_kwargs)
@@ -530,21 +567,42 @@ class WarmRequest:
             return await page.evaluate("() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href).filter(h => h.startsWith(window.location.origin)).slice(0, 5)")
         except: return []
 class WarmResponse:
-    def __init__(self, status_code: int, text: str, url: str, cookies: Dict[str, str], user_agent: str = ''):
+    def __init__(self, status_code: int, text: str, url: str, cookies: Dict[str, str], user_agent: str = '', headers: Optional[Dict[str, str]] = None):
         self.status_code = status_code
-        self.text = text
+        self.text = text or ''
         self.url = url
-        self.cookies = cookies
+        self.cookies = cookies or {}
         self.user_agent = user_agent
-def warm_get(url: str, depth: int = 3, headless: bool = True, debug: bool = False, disguise: bool = False, proxy: str = None) -> WarmResponse:
-    return WarmRequest(headless=headless, debug=debug, proxy=proxy).get(url, warm_first=True, depth=depth, disguise=disguise)
-async def warm_batch_get(urls: List[str], concurrency: int = 2, depth: int = 3, headless: bool = True, debug: bool = False, disguise: bool = False, proxy: str = None) -> List[WarmResponse]:
+        self.headers = headers or {}
+
+    @property
+    def content(self) -> bytes:
+        return self.text.encode('utf-8')
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 400
+
+    def json(self):
+        return json.loads(self.text)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f'HTTP {self.status_code} for {self.url}')
+
+    def __repr__(self):
+        return f'<WarmResponse [{self.status_code}] {self.url}>'
+
+def warm_get(url: str, depth: int = 3, headless: bool = True, debug: bool = False, disguise: bool = False, proxy: str = None, engine: Optional[str] = None) -> WarmResponse:
+    return WarmRequest(headless=headless, debug=debug, proxy=proxy, engine=engine).get(url, warm_first=True, depth=depth, disguise=disguise)
+
+async def warm_batch_get(urls: List[str], concurrency: int = 2, depth: int = 3, headless: bool = True, debug: bool = False, disguise: bool = False, proxy: str = None, engine: Optional[str] = None) -> List[WarmResponse]:
     """Bypasses multiple pages in parallel with a concurrency limit."""
     sem = asyncio.Semaphore(concurrency)
     async def _solve(url):
         async with sem:
             if debug: print(f"warm_batch_get: Processing {url}")
-            wr = WarmRequest(headless=headless, debug=debug, proxy=proxy)
+            wr = WarmRequest(headless=headless, debug=debug, proxy=proxy, engine=engine)
             return await wr._get_async(url, warm_first=True, depth=depth, disguise=disguise)
     tasks = [_solve(url) for url in urls]
     return await asyncio.gather(*tasks)

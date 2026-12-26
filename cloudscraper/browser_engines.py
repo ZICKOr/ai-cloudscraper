@@ -89,6 +89,7 @@ class EngineResult:
     engine: str = ""
     status_code: int | None = None
     title: str = ""
+    text: str = ""
     diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
@@ -332,7 +333,8 @@ def wait_for_clearance(page, context, timeout: float) -> bool:
 
         time.sleep(0.4)
 
-    return "cf_clearance" in {c["name"] for c in _safe_cookies(context)}
+    has_clearance = "cf_clearance" in {c["name"] for c in _safe_cookies(context)}
+    return has_clearance and not looks_like_challenge(page, has_clearance=True)
 
 
 def _safe_cookies(context) -> list[dict[str, Any]]:
@@ -342,7 +344,7 @@ def _safe_cookies(context) -> list[dict[str, Any]]:
         return []
 
 
-def snapshot(context, page, engine: str, url: str, max_cookies: int = 60) -> EngineResult:
+def snapshot(context, page, engine: str, url: str, max_cookies: int = 60, status_code: int | None = None) -> EngineResult:
     """Collect cookies, UA, viewport and client hints from a live page."""
     cookies = {}
     for cookie in _safe_cookies(context)[:max_cookies]:
@@ -397,6 +399,11 @@ def snapshot(context, page, engine: str, url: str, max_cookies: int = 60) -> Eng
     except Exception:
         title = ""
 
+    try:
+        text = page.content() or ""
+    except Exception:
+        text = ""
+
     return EngineResult(
         cookies=cookies,
         user_agent=user_agent,
@@ -404,10 +411,13 @@ def snapshot(context, page, engine: str, url: str, max_cookies: int = 60) -> Eng
         client_hints=client_hints,
         url=url,
         engine=engine,
+        status_code=status_code,
         title=title,
+        text=text,
         diagnostics={
             "cookies": sorted(cookies),
             "title": title,
+            "url": url,
             "cf_frames": [
                 f.url
                 for f in (page.frames or [])
@@ -467,9 +477,9 @@ def _run_camoufox(url, headless, proxy, timeout, humanize, warm_navigation) -> E
         context = browser.new_context()
         try:
             page = context.new_page()
-            _navigate(page, url, warm_navigation)
+            response = _navigate(page, url, warm_navigation)
             wait_for_clearance(page, context, timeout)
-            return snapshot(context, page, "camoufox", url)
+            return snapshot(context, page, "camoufox", url, status_code=getattr(response, "status", None))
         finally:
             try:
                 context.close()
@@ -503,9 +513,9 @@ def _run_patchright(url, headless, proxy, timeout, humanize, warm_navigation, ch
 
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            _navigate(page, url, warm_navigation)
+            response = _navigate(page, url, warm_navigation)
             wait_for_clearance(page, context, timeout)
-            return snapshot(context, page, "patchright", url)
+            return snapshot(context, page, "patchright", url, status_code=getattr(response, "status", None))
         finally:
             try:
                 context.close()
@@ -543,9 +553,9 @@ def _run_playwright(url, headless, proxy, timeout, humanize, warm_navigation, ch
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
             )
             page = context.new_page()
-            _navigate(page, url, warm_navigation)
+            response = _navigate(page, url, warm_navigation)
             wait_for_clearance(page, context, timeout)
-            return snapshot(context, page, "playwright", url)
+            return snapshot(context, page, "playwright", url, status_code=getattr(response, "status", None))
         finally:
             try:
                 context.close()
@@ -576,9 +586,10 @@ def _navigate(page, url: str, warm_navigation: bool) -> None:
             pass
 
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        return page.goto(url, wait_until="domcontentloaded", timeout=30000)
     except Exception as exc:
         logger.debug("Navigation warning for %s: %s", url, exc)
+    return None
 
 
 def _profile_dir(name: str) -> str:

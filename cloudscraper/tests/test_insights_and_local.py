@@ -43,6 +43,48 @@ class TestDomainInsights(unittest.TestCase):
         self.assertEqual(insights.get_domain_insights("example.com")["total_requests"], 0)
 
 
+class TestWarmResponseAndSession(unittest.TestCase):
+    def test_warm_response_helpers(self):
+        from cloudscraper.trust_builder import WarmResponse
+        resp = WarmResponse(200, '{"ok": true}', 'https://example.com', {'cf_clearance': 'x'})
+        self.assertTrue(resp.ok)
+        self.assertEqual(resp.json(), {"ok": True})
+        self.assertEqual(resp.content, b'{"ok": true}')
+        bad = WarmResponse(403, 'no', 'https://example.com', {})
+        self.assertFalse(bad.ok)
+        with self.assertRaises(RuntimeError):
+            bad.raise_for_status()
+
+    def test_scraper_warm_get_syncs_cookies_and_ua(self):
+        from cloudscraper.trust_builder import WarmResponse
+        from unittest.mock import patch
+        scraper = cloudscraper.create_scraper(enable_stealth=False)
+        fake = WarmResponse(200, '<html>ok</html>', 'https://example.com', {'cf_clearance': 'abc'}, 'MyUA/1.0')
+        try:
+            with patch('cloudscraper.trust_builder.warm_get', return_value=fake):
+                resp = scraper.warm_get('https://example.com', depth=1)
+            self.assertIs(resp, fake)
+            self.assertEqual(scraper.cookies.get('cf_clearance'), 'abc')
+            self.assertEqual(scraper.headers['User-Agent'], 'MyUA/1.0')
+        finally:
+            scraper.close()
+
+
+    def test_warm_get_engine_dispatch(self):
+        from unittest.mock import patch
+        from cloudscraper.browser_engines import EngineResult
+        from cloudscraper.trust_builder import warm_get
+        result = EngineResult(
+            cookies={'cf_clearance': 'xyz'}, user_agent='UA', engine='patchright',
+            status_code=200, title='Protected page', text='<html>real</html>',
+        )
+        with patch('cloudscraper.browser_engines.run_engine', return_value=result):
+            resp = warm_get('https://example.com/protected', engine='patchright')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.cookies, {'cf_clearance': 'xyz'})
+        self.assertEqual(resp.text, '<html>real</html>')
+
+
 class TestLocalRequest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
